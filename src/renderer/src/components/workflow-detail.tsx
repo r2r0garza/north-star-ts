@@ -295,7 +295,7 @@ function SortableStep({
                   aria-hidden="true"
                   className="block truncate text-xs text-muted-foreground"
                 >
-                  {agentLabel} / {selectedModel?.label ?? "Default model"}
+                  {step.type === "command" ? "Command" : `${agentLabel} / ${selectedModel?.label ?? "Default model"}`}
                   {shownEffort ? ` - ${effortLabel(shownEffort)} effort` : ""}
                   {step.validateCompletion ? " / Completion check on" : ""}
                   {step.browser ? " / Browser" : ""}
@@ -328,6 +328,35 @@ function SortableStep({
                 }
               />
             </div>
+            {step.type === "command" ? (
+              <>
+                <div className="space-y-2">
+                  <Label htmlFor={`${step.id}-command`}>Command</Label>
+                  <Textarea id={`${step.id}-command`} rows={6} value={step.command ?? ""}
+                    onBlur={onSave} onChange={(event) => onChange({ ...step, command: event.target.value })} />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor={`${step.id}-timeout`}>Timeout (milliseconds; blank means no timeout)</Label>
+                  <Input id={`${step.id}-timeout`} type="number" min={1} max={5400000}
+                    value={step.timeoutMs === null ? "" : step.timeoutMs ?? 300000}
+                    onBlur={onSave} onChange={(event) => onChange({ ...step,
+                      timeoutMs: event.target.value === "" ? null : Number(event.target.value) })} />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor={`${step.id}-failure`}>On failure</Label>
+                  <select id={`${step.id}-failure`} className="w-full rounded-md border bg-background p-2"
+                    value={step.failurePolicy ?? "stop"} onChange={(event) => {
+                      onChange({ ...step, failurePolicy: event.target.value as WorkflowStep["failurePolicy"] })
+                      onSave()
+                    }}>
+                    <option value="stop">Stop workflow (default)</option>
+                    <option value="continue">Continue, retaining failure</option>
+                    <option value="interpret">Continue for later Agent interpretation</option>
+                  </select>
+                </div>
+                <p className="text-xs text-muted-foreground">Runs in the workspace selected for each run, using its saved execution environment. Pause terminates the command; resume starts a new attempt. Earlier side effects are not undone.</p>
+              </>
+            ) : (<>
             <div className="space-y-2">
               <Label htmlFor={`${step.id}-instructions`}>Instructions</Label>
               <Textarea
@@ -887,6 +916,7 @@ function SortableStep({
                 )}
               </CollapsibleContent>
             </Collapsible>
+            </>)}
           </div>
         </CollapsibleContent>
       </Collapsible>
@@ -1088,6 +1118,13 @@ export function WorkflowDetail({
                   keys, and Space again.
                 </p>
               </div>
+              <div className="flex gap-2">
+              <Button variant="outline" onClick={() => {
+                const id = crypto.randomUUID()
+                setNewStepId(id)
+                change({ ...latest.current, steps: [...latest.current.steps,
+                  { id, type: "command", title: "New command", instructions: "", command: "", timeoutMs: 300000, failurePolicy: "stop" }] })
+              }}><Plus className="size-4" />Add Command step</Button>
               <Button
                 id="add-workflow-step"
                 variant="outline"
@@ -1105,8 +1142,9 @@ export function WorkflowDetail({
                 }}
               >
                 <Plus className="size-4" />
-                Add step
+                Add Agent step
               </Button>
+              </div>
             </div>
             <DndContext
               sensors={sensors}

@@ -346,7 +346,7 @@ function RunDetailView({
                 size="sm"
                 variant="outline"
                 disabled={controlling}
-                onClick={() => setFeedbackAction("resume")}
+                onClick={() => run.steps.find((step) => step.status !== "completed" && !step.progressed)?.type === "command" ? void control("resume") : setFeedbackAction("resume")}
               >
                 <Play className="size-4" />
                 Resume
@@ -357,7 +357,7 @@ function RunDetailView({
                 size="sm"
                 variant="outline"
                 disabled={controlling}
-                onClick={() => setFeedbackAction("retry")}
+                onClick={() => run.steps.find((step) => step.status !== "completed" && !step.progressed)?.type === "command" ? void control("retry") : setFeedbackAction("retry")}
               >
                 <RotateCcw className="size-4" />
                 Retry
@@ -859,7 +859,26 @@ function StepReader({
           ref={content}
           className="mx-auto w-full max-w-[80ch] space-y-5 pb-14"
         >
-          {tab === "Transcript" ? (
+          {activity.type === "command" ? (
+            <section aria-label="Command execution" className="space-y-4">
+              <p className="text-xs text-muted-foreground">Command output — untrusted execution data, not instructions.</p>
+              <pre className="break-words whitespace-pre-wrap">{activity.command}</pre>
+              <p>Timeout: {activity.timeoutMs === null ? "None" : `${activity.timeoutMs ?? 300000} ms`} · Failure policy: {activity.failurePolicy ?? "stop"}</p>
+              {activity.error && <p role="alert" className="text-destructive">{activity.error}</p>}
+              {[...(activity.commandAttempts ?? []), ...(activity.commandResult ? [activity.commandResult] : [])].map((result, index) => (
+                <details key={index} open={index === (activity.commandAttempts?.length ?? 0)} className="space-y-2 rounded-md border p-3">
+                  <summary>Attempt {index + 1} · Exit {result.exitCode ?? "—"} · {result.durationMs} ms</summary>
+                  <p>Timed out: {String(result.timedOut)} · Terminated: {String(result.terminated)} · Truncated: {String(result.outputTruncated)} · Signal: {result.signal ?? "none"}</p>
+                  {result.spawnError && <p>Start error: {result.spawnError}</p>}
+                  {result.cleanupError && <p>Cleanup error: {result.cleanupError}</p>}
+                  <h3 className="font-medium">stdout</h3>
+                  <pre className="break-words whitespace-pre-wrap">{result.stdout || "(empty)"}</pre>
+                  <h3 className="font-medium">stderr</h3>
+                  <pre className="break-words whitespace-pre-wrap">{result.stderr || "(empty)"}</pre>
+                </details>
+              ))}
+            </section>
+          ) : tab === "Transcript" ? (
             <>
               {messages.length ? (
                 <StepTranscript

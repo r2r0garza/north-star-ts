@@ -72,6 +72,7 @@ export interface CommandChunk {
 }
 
 export interface CommandExit {
+  spawnError?: string
   exitCode: number | null
   signal: NodeJS.Signals | null
   cleanupError?: CommandCleanupError

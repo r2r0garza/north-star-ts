@@ -7,7 +7,32 @@ export type WorkflowRunStatus =
   | "Cancelled"
   | "Failed"
   | "Interrupted"
+export interface WorkflowCommandResult {
+  stdout: string
+  stderr: string
+  exitCode: number | null
+  signal: string | null
+  durationMs: number
+  timedOut: boolean
+  terminated: boolean
+  outputTruncated: boolean
+  spawnError?: string
+  cleanupError?: string
+}
+
+export type WorkflowExecutionConfig =
+  | {
+      kind: "local"
+      profile?: "host-access" | "workspace-write" | "read-only"
+      windowsShell?: "cmd" | "powershell"
+    }
+  | { kind: "container"; runtime: "docker" | "podman"; image: string }
+
 export interface WorkflowStepRun extends WorkflowStep {
+  commandResult?: WorkflowCommandResult
+  // Bounded interrupted/failed attempts remain inspectable after retry.
+  commandAttempts?: WorkflowCommandResult[]
+  progressed?: boolean
   status:
     | "waiting"
     | "active"
@@ -39,6 +64,7 @@ export interface WorkflowRun {
   projectName: string | null
   accountId: string
   modelId: string
+  executionConfig?: WorkflowExecutionConfig
   status: WorkflowRunStatus
   // Workspace indexing before the first step; absent when none was needed.
   indexing?: "running" | "ready" | "timed_out" | "failed"

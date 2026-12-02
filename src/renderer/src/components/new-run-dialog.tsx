@@ -39,7 +39,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Textarea } from "@/components/ui/textarea"
 import type { Project, Workspace } from "@/types"
-import type { WorkflowDefinition } from "../../../shared/workflows"
+import { workflowRunProblem, type WorkflowDefinition } from "../../../shared/workflows"
 
 export function NewRunDialog({
   open,
@@ -521,7 +521,7 @@ export function NewRunDialog({
           <Button
             disabled={
               !workspacePath ||
-              !workflow?.steps.length ||
+              (!workflow || !!workflowRunProblem(workflow.steps)) ||
               !objective.trim() ||
               pickingWorkspace ||
               starting

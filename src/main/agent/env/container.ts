@@ -1358,6 +1358,7 @@ class ContainerCommandHandle
   private readonly stderrDecoder = new StringDecoder("utf8")
   private readonly terminationCleanups: Promise<void>[] = []
   private closed = false
+  private spawnError?: string
 
   constructor(
     private readonly child: ChildProcess,
@@ -1374,6 +1375,7 @@ class ContainerCommandHandle
       this.emitDecoded("stderr", chunk, this.stderrDecoder)
     )
     child.on("error", (err) => {
+      this.spawnError = err.message
       this.emit("data", {
         stream: "stderr",
         data: Buffer.from(`Failed to start command: ${err.message}`),
@@ -1387,7 +1389,7 @@ class ContainerCommandHandle
       if (this.terminationCleanups.length > 0) {
         await Promise.allSettled(this.terminationCleanups)
       }
-      this.emit("exit", { exitCode, signal })
+      this.emit("exit", { exitCode, signal, ...(this.spawnError ? { spawnError: this.spawnError } : {}) })
     })
     if (opts.signal) {
       if (opts.signal.aborted) this.kill()

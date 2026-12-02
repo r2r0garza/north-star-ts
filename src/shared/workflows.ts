@@ -3,6 +3,11 @@ import type { ReasoningEffort } from "./reasoning-effort"
 export interface WorkflowStep {
   id: string
   title: string
+  type?: "agent" | "command"
+  command?: string
+  // null disables the timeout; absent uses the five-minute default.
+  timeoutMs?: number | null
+  failurePolicy?: "stop" | "continue" | "interpret"
   instructions: string
   accountId?: string | null
   modelId?: string | null
@@ -26,6 +31,54 @@ export interface WorkflowStep {
   electron?: boolean
   // Let delete/submit/send-style actions run on allowed origins unattended.
   allowConsequential?: boolean
+}
+
+export const WORKFLOW_COMMAND_TIMEOUT_MS = 300_000
+export const MAX_WORKFLOW_COMMAND_TIMEOUT_MS = 5_400_000
+
+export function workflowStepProblem(step: WorkflowStep): string | null {
+  if (
+    step.type !== undefined &&
+    step.type !== "agent" &&
+    step.type !== "command"
+  )
+    return "Invalid step type"
+  if (step.type !== "command")
+    return typeof step.instructions === "string" && step.instructions.trim()
+      ? null
+      : "Agent instructions are required"
+  if (typeof step.title !== "string" || !step.title.trim())
+    return "Command title is required"
+  if (typeof step.command !== "string" || !step.command.trim())
+    return "Command text is required"
+  if (
+    step.timeoutMs != null &&
+    (!Number.isInteger(step.timeoutMs) ||
+      step.timeoutMs < 1 ||
+      step.timeoutMs > MAX_WORKFLOW_COMMAND_TIMEOUT_MS)
+  )
+    return "Command timeout must be between 1 and 5400000 milliseconds, or no timeout"
+  if (
+    step.failurePolicy !== undefined &&
+    !["stop", "continue", "interpret"].includes(step.failurePolicy)
+  )
+    return "Invalid command failure policy"
+  return null
+}
+
+export function workflowRunProblem(steps: WorkflowStep[]): string | null {
+  if (!steps.length) return "Workflow steps are required"
+  for (let index = 0; index < steps.length; index++) {
+    const problem = workflowStepProblem(steps[index])
+    if (problem) return problem
+    if (
+      steps[index].type === "command" &&
+      steps[index].failurePolicy === "interpret" &&
+      !steps.slice(index + 1).some((step) => step.type !== "command")
+    )
+      return "Later agent interpretation requires a later Agent step"
+  }
+  return null
 }
 
 // Origins must be stored normalized so the runtime check is exact equality.
