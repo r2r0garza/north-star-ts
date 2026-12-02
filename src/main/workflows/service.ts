@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { accessSync, constants, statSync } from "node:fs"
-import { BrowserWindow, dialog, ipcMain } from "electron"
-import { authorizeWorkflowCommands, revokeWorkflowCommands, workflowCommandAuthorizationStatus } from "./command-authorization"
+import { ipcMain } from "electron"
+import { reviewWorkflowCommands, confirmWorkflowCommands, revokeWorkflowCommands, workflowCommandAuthorizationStatus } from "./command-authorization"
 import { boundPriorResults } from "../tasks/bounded-results"
 import type {
   StartWorkflowRun,
@@ -702,19 +702,9 @@ export function registerWorkflowHandlers(service: WorkflowService): void {
     workflowCommandAuthorizationStatus(id))
   ipcMain.handle("workflows:revoke-commands", (_event, id: string) =>
     revokeWorkflowCommands(id))
-  ipcMain.handle("workflows:authorize-commands", (event, id: string) =>
-    authorizeWorkflowCommands(id, async (detail) => {
-      const options = {
-        type: "warning" as const, title: "Authorize workflow commands",
-        message: "Allow this workflow to run these commands without asking again?",
-        detail, buttons: ["Cancel", "Authorize commands"], defaultId: 0, cancelId: 0,
-        noLink: true,
-      }
-      const window = BrowserWindow.fromWebContents(event.sender)
-      const result = window ? await dialog.showMessageBox(window, options)
-        : await dialog.showMessageBox(options)
-      return result.response === 1
-    }))
+  ipcMain.handle("workflows:review-commands", (_event, id: string) => reviewWorkflowCommands(id))
+  ipcMain.handle("workflows:authorize-commands", (_event, id: string, token: string) =>
+    confirmWorkflowCommands(id, token))
   ipcMain.handle("workflow-runs:start", (_event, input: StartWorkflowRun) =>
     service.start(input)
   )

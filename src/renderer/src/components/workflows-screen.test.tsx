@@ -142,6 +142,7 @@ beforeEach(() => {
     db: {
       workflows: {
         commandAuthorization: vi.fn(async () => ({ authorized: false, commandCount: 1 })),
+        reviewCommands: vi.fn(async () => ({ token: "review-token", workflowName: "Code review", environment: "This computer · Full host access · Platform shell", commands: [{ id: "cmd", title: "Tests", command: "npm test" }] })),
         authorizeCommands: vi.fn(async () => true),
         revokeCommands: vi.fn(async () => {}),
         importFile: vi.fn(async () => ({ canceled: true })),
@@ -2006,9 +2007,34 @@ it("authorizes commands once from workflow setup and supports revocation", async
   })
   await act(async () => button("Authorize commands once").click())
   expect(window.cowork.db.workflows.update).toHaveBeenCalled()
-  expect(window.cowork.db.workflows.authorizeCommands).toHaveBeenCalledWith("code-review")
+  expect(window.cowork.db.workflows.authorizeCommands).not.toHaveBeenCalled()
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("npm test")
+  const confirm = Array.from(document.querySelectorAll("button")).find((node) => node.textContent === "Authorize commands")!
+  await act(async () => confirm.click())
+  expect(window.cowork.db.workflows.authorizeCommands).toHaveBeenCalledWith("code-review", "review-token")
   expect(container.textContent).toContain("Commands authorized for future runs")
   await act(async () => button("Revoke authorization").click())
   expect(window.cowork.db.workflows.revokeCommands).toHaveBeenCalledWith("code-review")
   expect(container.textContent).toContain("Commands need setup authorization")
+})
+
+it("cancels command review without authorizing and keeps failures inside the dialog", async () => {
+  await openCodeReview()
+  await act(async () => button("Add Command step").click())
+  const command = container.querySelector<HTMLTextAreaElement>('textarea[id$="-command"]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(command, "npm test")
+    command.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  await act(async () => button("Authorize commands once").click())
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Full host access")
+  expect(document.activeElement?.textContent).toBe("Cancel")
+  await act(async () => document.getElementById("cancel-command-authorization")!.click())
+  expect(window.cowork.db.workflows.authorizeCommands).not.toHaveBeenCalled()
+  await act(async () => button("Authorize commands once").click())
+  vi.mocked(window.cowork.db.workflows.authorizeCommands).mockRejectedValueOnce(new Error("Commands changed. Review them again."))
+  const confirm = Array.from(document.querySelectorAll("button")).find((node) => node.textContent === "Authorize commands")!
+  await act(async () => confirm.click())
+  expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain("Review them again")
+  expect(confirm.disabled).toBe(true)
 })

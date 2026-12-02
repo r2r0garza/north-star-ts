@@ -4,7 +4,10 @@ import { listWorkflows } from "../db/repositories/workflows"
 import { getExecutionConfig } from "../settings/service"
 import { makePolicyEngine } from "../agent/approval/engine"
 import { shellActionForCommand } from "../agent/approval/shell-analyzer"
-import type { WorkflowExecutionConfig } from "../../shared/workflow-runs"
+import type {
+  WorkflowCommandReview,
+  WorkflowExecutionConfig,
+} from "../../shared/workflow-runs"
 import { workflowStepProblem } from "../../shared/workflows"
 
 const key = (workflowId: string) =>
@@ -75,11 +78,9 @@ export function workflowCommandAuthorizationStatus(workflowId: string) {
   }
 }
 
-// Only the setup IPC handler calls this, after a native user confirmation.
-export async function authorizeWorkflowCommands(
-  workflowId: string,
-  confirm: (details: string) => Promise<boolean>
-): Promise<boolean> {
+export function reviewWorkflowCommands(
+  workflowId: string
+): WorkflowCommandReview {
   const workflow = listWorkflows().find((item) => item.id === workflowId)
   if (!workflow) throw new Error("Workflow not found")
   const config = getExecutionConfig()
@@ -105,25 +106,57 @@ export async function authorizeWorkflowCommands(
   const grants = commands.map((step) =>
     fingerprint(step.id, step.command!, config)
   )
-  const accepted = await confirm(
-    [
-      `Workflow: ${workflow.name}`,
-      `Execution environment: ${JSON.stringify(config)}`,
-      "Allow these exact commands to run unattended in any workspace selected for this workflow, including future runs and retries. Commands can execute workspace code; review and trust the selected workspace. Execution settings or command changes require authorization again. Hard safety blocks remain enforced. This grant stays on this machine and is not exported.",
-      ...commands.map((step) => `${step.title}:\n${step.command}`),
-    ].join("\n\n")
-  )
-  if (!accepted) return false
-  const current = listWorkflows().find((item) => item.id === workflowId)
-  const currentConfig = getExecutionConfig()
-  const currentGrants = current?.steps
-    .filter((step) => step.type === "command")
-    .map((step) => fingerprint(step.id, step.command ?? "", currentConfig))
-  if (JSON.stringify(currentGrants) !== JSON.stringify(grants))
+  const token = createHash("sha256")
+    .update(
+      JSON.stringify({
+        workflowId,
+        name: workflow.name,
+        commands: commands.map(({ id, title, command }) => ({
+          id,
+          title,
+          command,
+        })),
+        grants,
+      })
+    )
+    .digest("hex")
+  const profiles = {
+    "host-access": "Full host access",
+    "workspace-write": "Workspace write access",
+    "read-only": "Read-only access",
+  }
+  const environment =
+    config.kind === "container"
+      ? `${config.runtime === "docker" ? "Docker" : "Podman"} container · ${config.image}`
+      : `This computer · ${profiles[config.profile ?? "host-access"]}${process.platform === "win32" ? ` · ${config.windowsShell === "powershell" ? "PowerShell" : "Command Prompt"}` : " · Platform shell"}`
+  return {
+    token,
+    workflowName: workflow.name,
+    environment,
+    commands: commands.map((step) => ({
+      id: step.id,
+      title: step.title,
+      command: step.command!,
+    })),
+  }
+}
+
+export function confirmWorkflowCommands(
+  workflowId: string,
+  token: string
+): boolean {
+  const review = reviewWorkflowCommands(workflowId)
+  if (typeof token !== "string" || token !== review.token)
     throw new Error(
       "Workflow commands or execution settings changed during authorization. Review them again."
     )
-  setSetting(key(workflowId), JSON.stringify(grants))
+  const config = getExecutionConfig()
+  setSetting(
+    key(workflowId),
+    JSON.stringify(
+      review.commands.map((step) => fingerprint(step.id, step.command, config))
+    )
+  )
   return true
 }
 

@@ -19,6 +19,8 @@ import {
 import { CSS } from "@dnd-kit/utilities"
 import { ScreenHeader } from "@/components/screen-header"
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog"
+import type { WorkflowCommandReview } from "../../../shared/workflow-runs"
 import {
   Collapsible,
   CollapsibleContent,
@@ -976,6 +978,8 @@ export function WorkflowDetail({
   const [saveState, setSaveState] = useState("Saved")
   const [commandsAuthorized, setCommandsAuthorized] = useState(false)
   const [authorizing, setAuthorizing] = useState(false)
+  const [commandReview, setCommandReview] = useState<WorkflowCommandReview | null>(null)
+  const [authorizationError, setAuthorizationError] = useState<string | null>(null)
   const commandSignature = JSON.stringify(workflow.steps.filter((step) => step.type === "command")
     .map(({ id, command }) => ({ id, command })))
   useEffect(() => {
@@ -996,10 +1000,27 @@ export function WorkflowDetail({
       await saves.current
       if (saved.current !== JSON.stringify(latest.current))
         throw new Error("Save the workflow successfully before authorizing commands.")
-      const authorized = await window.cowork.db.workflows.authorizeCommands(workflow.id)
-      if (authorized) setCommandsAuthorized(true)
+      const review = await window.cowork.db.workflows.reviewCommands(workflow.id)
+      setAuthorizationError(null)
+      setCommandReview(review)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not authorize commands")
+    } finally {
+      setAuthorizing(false)
+    }
+  }
+  async function confirmCommands() {
+    if (!commandReview) return
+    setAuthorizing(true)
+    setAuthorizationError(null)
+    try {
+      const authorized = await window.cowork.db.workflows.authorizeCommands(workflow.id, commandReview.token)
+      if (authorized) {
+        setCommandsAuthorized(true)
+        setCommandReview(null)
+      }
+    } catch (error) {
+      setAuthorizationError(error instanceof Error ? error.message : "Could not authorize commands. Close this dialog and review again.")
     } finally {
       setAuthorizing(false)
     }
@@ -1095,6 +1116,40 @@ export function WorkflowDetail({
       data-slot="workflow-detail"
       className="flex min-h-0 min-w-0 flex-1 flex-col bg-background pt-11 text-sm text-foreground"
     >
+      <Dialog open={commandReview !== null} onOpenChange={(open) => { if (!open && !authorizing) setCommandReview(null) }}>
+        <DialogContent className="flex max-h-[85dvh] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl" showCloseButton={!authorizing}
+          onOpenAutoFocus={(event) => { event.preventDefault(); document.getElementById("cancel-command-authorization")?.focus() }}>
+          <DialogHeader className="shrink-0 border-b p-5 pr-12">
+            <DialogTitle>Authorize workflow commands</DialogTitle>
+            <DialogDescription>Review what {commandReview?.workflowName} can run without asking again.</DialogDescription>
+          </DialogHeader>
+          <div className="min-h-0 space-y-5 overflow-y-auto p-5">
+            <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-2 text-sm">
+              <dt className="text-muted-foreground">Runs in</dt><dd className="break-words">{commandReview?.environment}</dd>
+              <dt className="text-muted-foreground">Workspace</dt><dd>Any workspace you select when starting this workflow</dd>
+              <dt className="text-muted-foreground">Applies to</dt><dd>Future runs and retries on this computer</dd>
+            </dl>
+            <section aria-label="Commands to authorize" className="space-y-3">
+              <h3 className="font-medium">{commandReview?.commands.length} {commandReview?.commands.length === 1 ? "command" : "commands"} to authorize</h3>
+              {commandReview?.commands.map((step) => (
+                <div key={step.id} className="overflow-hidden rounded-lg border">
+                  <h4 className="border-b px-3 py-2 text-sm font-medium">{step.title}</h4>
+                  <pre className="max-h-56 overflow-auto bg-muted/40 p-3 font-mono text-xs leading-relaxed" tabIndex={0} aria-label={`Command: ${step.title}`}><code>{step.command}</code></pre>
+                </div>
+              ))}
+            </section>
+            <div className="space-y-2 text-xs leading-relaxed text-muted-foreground">
+              <p className="text-foreground">Only run this workflow in workspaces you trust. These commands can execute workspace code with the access shown above.</p>
+              <p>Changing a command or its execution environment requires authorization again. You can revoke access in this workflow’s settings. Authorization stays on this computer and isn’t included in exports. Hard safety blocks still apply.</p>
+            </div>
+            {authorizationError && <p role="alert" className="text-sm text-destructive">{authorizationError}</p>}
+          </div>
+          <DialogFooter className="m-0 shrink-0 rounded-b-xl">
+            <Button id="cancel-command-authorization" variant="outline" disabled={authorizing} onClick={() => setCommandReview(null)}>Cancel</Button>
+            <Button disabled={authorizing || !!authorizationError} onClick={() => void confirmCommands()}>{authorizing ? "Authorizing…" : "Authorize commands"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <ScreenHeader
         title={workflow.name}
         onBack={onBack}

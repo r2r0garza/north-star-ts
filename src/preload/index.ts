@@ -1146,7 +1146,8 @@ const api = {
     },
     workflows: {
       commandAuthorization: (id: string) => ipcRenderer.invoke("workflows:command-authorization", id) as Promise<{ authorized: boolean; commandCount: number }>,
-      authorizeCommands: (id: string) => ipcRenderer.invoke("workflows:authorize-commands", id) as Promise<boolean>,
+      reviewCommands: (id: string) => ipcRenderer.invoke("workflows:review-commands", id) as Promise<import("../shared/workflow-runs").WorkflowCommandReview>,
+      authorizeCommands: (id: string, token: string) => ipcRenderer.invoke("workflows:authorize-commands", id, token) as Promise<boolean>,
       revokeCommands: (id: string) => ipcRenderer.invoke("workflows:revoke-commands", id) as Promise<void>,
       flush: (workflow: WorkflowDefinition) =>
         ipcRenderer.sendSync("db:workflows:flush", workflow) as { ok: boolean },

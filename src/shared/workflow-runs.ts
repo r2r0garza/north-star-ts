@@ -1,5 +1,12 @@
 import type { WorkflowDefinition, WorkflowStep } from "./workflows"
 
+export interface WorkflowCommandReview {
+  token: string
+  workflowName: string
+  environment: string
+  commands: { id: string; title: string; command: string }[]
+}
+
 export type WorkflowRunStatus =
   | "Active"
   | "Completed"

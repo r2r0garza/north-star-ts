@@ -25,7 +25,8 @@ vi.mock("../agent/approval/engine", () => ({
   makePolicyEngine: () => ({ decide: state.decide }),
 }))
 import {
-  authorizeWorkflowCommands,
+  reviewWorkflowCommands,
+  confirmWorkflowCommands,
   revokeWorkflowCommands,
   workflowCommandAuthorizationStatus,
   workflowCommandAuthorized,
@@ -56,13 +57,13 @@ beforeEach(() => {
 const authorized = (command = "npm test", config = state.config) =>
   workflowCommandAuthorized("wf", "cmd", command, config)
 it("authorizes once at setup for subsequent runs without embedding grants in the workflow", async () => {
-  const confirm = vi.fn(async (_details: string) => true)
   expect(workflowCommandAuthorizationStatus("wf").authorized).toBe(false)
-  expect(await authorizeWorkflowCommands("wf", confirm)).toBe(true)
+  const review = reviewWorkflowCommands("wf")
+  expect(review.commands[0].command).toBe("npm test")
+  expect(review.environment).toContain("Full host access")
+  expect(confirmWorkflowCommands("wf", review.token)).toBe(true)
   expect(authorized()).toBe(true)
   expect(authorized()).toBe(true)
-  expect(confirm).toHaveBeenCalledOnce()
-  expect(confirm.mock.calls[0]?.[0]).toContain("any workspace")
   expect(state.workflow).not.toHaveProperty("authorization")
   expect(workflowCommandAuthorizationStatus("wf")).toEqual({
     authorized: true,
@@ -70,23 +71,19 @@ it("authorizes once at setup for subsequent runs without embedding grants in the
   })
 })
 it("does not grant permission on cancellation", async () => {
-  expect(await authorizeWorkflowCommands("wf", async () => false)).toBe(false)
+  reviewWorkflowCommands("wf")
   expect(authorized()).toBe(false)
 })
 it.each(["hard_block", "require_explicit_approval"])(
   "cannot authorize protected %s decisions",
   async (level) => {
     state.decide.mockReturnValue({ level, reason: "protected" })
-    const confirm = vi.fn(async (_details: string) => true)
-    await expect(authorizeWorkflowCommands("wf", confirm)).rejects.toThrow(
-      "Cannot authorize"
-    )
-    expect(confirm).not.toHaveBeenCalled()
+    expect(() => reviewWorkflowCommands("wf")).toThrow("Cannot authorize")
     expect(authorized()).toBe(false)
   }
 )
 it("matches only the exact workflow, step, command, shell and environment", async () => {
-  await authorizeWorkflowCommands("wf", async () => true)
+  confirmWorkflowCommands("wf", reviewWorkflowCommands("wf").token)
   expect(authorized("npm test && other")).toBe(false)
   expect(
     workflowCommandAuthorized("imported", "cmd", "npm test", state.config)
@@ -115,25 +112,24 @@ it("matches only the exact workflow, step, command, shell and environment", asyn
   expect(workflowCommandAuthorizationStatus("wf").authorized).toBe(false)
 })
 it("does not approve edits made while confirmation is open", async () => {
-  await expect(
-    authorizeWorkflowCommands("wf", async () => {
-      state.workflow.steps[0].command = "different"
-      return true
-    })
-  ).rejects.toThrow("changed during authorization")
+  const review = reviewWorkflowCommands("wf")
+  state.workflow.steps[0].command = "different"
+  expect(() => confirmWorkflowCommands("wf", review.token)).toThrow(
+    "changed during authorization"
+  )
   expect(authorized()).toBe(false)
 })
-it("does not approve execution configuration changed during confirmation", async () => {
-  await expect(
-    authorizeWorkflowCommands("wf", async () => {
-      state.config = { kind: "local", windowsShell: "powershell" }
-      return true
-    })
-  ).rejects.toThrow("changed during authorization")
+it("does not approve execution configuration changed during confirmation", () => {
+  const review = reviewWorkflowCommands("wf")
+  state.config = { kind: "local", windowsShell: "powershell" }
+  expect(() => confirmWorkflowCommands("wf", review.token)).toThrow(
+    "changed during authorization"
+  )
   expect(authorized()).toBe(false)
 })
+
 it("supports revocation and rejects malformed stored grants", async () => {
-  await authorizeWorkflowCommands("wf", async () => true)
+  confirmWorkflowCommands("wf", reviewWorkflowCommands("wf").token)
   revokeWorkflowCommands("wf")
   expect(authorized()).toBe(false)
   state.settings.set("workflow-command-authorization:wf", "broken")
@@ -141,9 +137,5 @@ it("supports revocation and rejects malformed stored grants", async () => {
 })
 it("rejects empty command steps before asking for consent", async () => {
   state.workflow.steps[0].command = " "
-  const confirm = vi.fn(async (_details: string) => true)
-  await expect(authorizeWorkflowCommands("wf", confirm)).rejects.toThrow(
-    "Command text"
-  )
-  expect(confirm).not.toHaveBeenCalled()
+  expect(() => reviewWorkflowCommands("wf")).toThrow("Command text")
 })
