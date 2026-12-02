@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 import type { WorkflowConversationContext } from "../App"
-import type { WorkflowDefinition } from "../../../shared/workflows"
+import { workflowRunProblem, type WorkflowDefinition } from "../../../shared/workflows"
 import type { WorkflowRun } from "../../../shared/workflow-runs"
 import {
   formatWorkflowResult,
@@ -14,8 +14,7 @@ export function workflowUnavailableReason(
   if (!workflow.defaultObjective.trim())
     return "A predefined objective is required."
   if (
-    !workflow.steps.length ||
-    workflow.steps.some((step) => !step.instructions.trim())
+    workflowRunProblem(workflow.steps)
   )
     return "Nonempty workflow steps are required."
   return null

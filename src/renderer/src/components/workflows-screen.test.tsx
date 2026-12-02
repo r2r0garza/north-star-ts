@@ -141,6 +141,10 @@ beforeEach(() => {
     },
     db: {
       workflows: {
+        commandAuthorization: vi.fn(async () => ({ authorized: false, commandCount: 1 })),
+        reviewCommands: vi.fn(async () => ({ token: "review-token", workflowName: "Code review", environment: "This computer · Full host access · Platform shell", commands: [{ id: "cmd", title: "Tests", command: "npm test" }] })),
+        authorizeCommands: vi.fn(async () => true),
+        revokeCommands: vi.fn(async () => {}),
         importFile: vi.fn(async () => ({ canceled: true })),
         export: vi.fn(async () => ({ canceled: true })),
         flush: vi.fn((updated: (typeof EXAMPLE_WORKFLOWS)[number]) => {
@@ -383,7 +387,7 @@ it("opens workflow details, appends expanded steps, and keeps edits when reopeni
     )
   ).toHaveLength(3)
   expect(container.querySelector("li input")).toBeNull()
-  await act(async () => button("Add step").click())
+  await act(async () => button("Add Agent step").click())
   expect(stepTitles()).toEqual([
     "1.Review changes",
     "2.Identify risks",
@@ -586,7 +590,7 @@ it("deletes collapsed and expanded steps, renumbers the list, and allows adding 
       .click()
   )
   expect(stepTitles()).toEqual([])
-  await act(async () => button("Add step").click())
+  await act(async () => button("Add Agent step").click())
   expect(stepTitles()).toEqual(["1.New step"])
   expect(container.querySelector<HTMLInputElement>("li input")?.value).toBe(
     "New step"
@@ -595,7 +599,7 @@ it("deletes collapsed and expanded steps, renumbers the list, and allows adding 
 
 it("loads saved changes after remounting the Workflows screen", async () => {
   await openCodeReview()
-  await act(async () => button("Add step").click())
+  await act(async () => button("Add Agent step").click())
   expect(window.cowork.db.workflows.update).toHaveBeenCalledOnce()
   await act(async () => root.render(null))
   await openCodeReview()
@@ -612,7 +616,7 @@ it("reports a failed save rather than silently losing changes", async () => {
   vi.mocked(window.cowork.db.workflows.update).mockRejectedValueOnce(
     new Error("disk full")
   )
-  await act(async () => button("Add step").click())
+  await act(async () => button("Add Agent step").click())
   expect(toast.error).toHaveBeenCalledWith(
     expect.stringContaining("Could not save workflow")
   )
@@ -820,7 +824,7 @@ it("creates a saved workflow, opens its editor, and reloads its edits", async ()
     )!.set!.call(title, "My workflow")
     title.dispatchEvent(new Event("input", { bubbles: true }))
   })
-  await act(async () => button("Add step").click())
+  await act(async () => button("Add Agent step").click())
   await act(async () => root.render(null))
   await openCodeReview()
   await act(async () =>
@@ -988,7 +992,7 @@ it("saves text on blur, not keystrokes, and saves structural changes immediately
     expect(update).toHaveBeenCalledTimes(before + 1)
   }
   let before = update.mock.calls.length
-  await act(async () => button("Add step").click())
+  await act(async () => button("Add Agent step").click())
   expect(update).toHaveBeenCalledTimes(before + 1)
   before = update.mock.calls.length
   await act(async () =>
@@ -1962,4 +1966,75 @@ it("keeps typed origins when leaving the editor without blurring the field", asy
       ]),
     })
   )
+})
+
+it("edits, reorders and removes a Command step without agent controls", async () => {
+  await openCodeReview()
+  await act(async () => button("Add Command step").click())
+  const command = container.querySelector<HTMLTextAreaElement>('textarea[id$="-command"]')!
+  expect(command).not.toBeNull()
+  expect(container.querySelector('[id$="-instructions"]')).toBeNull()
+  expect(container.querySelector('[id$="-model"]')).toBeNull()
+  expect(container.querySelector('[id$="-skill"]')).toBeNull()
+  expect(container.querySelector('[id$="-browser"]')).toBeNull()
+  expect(container.querySelector('[id$="-validate"]')).toBeNull()
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(command, "npm test")
+    command.dispatchEvent(new Event("input", { bubbles: true }))
+    command.dispatchEvent(new FocusEvent("focusout", { bubbles: true }))
+  })
+  const policy = container.querySelector<HTMLSelectElement>('select[id$="-failure"]')!
+  await act(async () => {
+    policy.value = "continue"
+    policy.dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  const saved = vi.mocked(window.cowork.db.workflows.update).mock.calls.at(-1)![0]
+  const step = saved.steps.at(-1)!
+  expect(step).toMatchObject({ type: "command", command: "npm test", failurePolicy: "continue", timeoutMs: 300000 })
+  await act(async () => drag.end!({ active: { id: step.id }, over: { id: saved.steps[0].id } }))
+  expect(stepTitles()[0]).toBe("1.New command")
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Delete step 1: New command"]')!.click())
+  expect(stepTitles()).toHaveLength(3)
+})
+
+it("authorizes commands once from workflow setup and supports revocation", async () => {
+  await openCodeReview()
+  await act(async () => button("Add Command step").click())
+  const command = container.querySelector<HTMLTextAreaElement>('textarea[id$="-command"]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(command, "npm test")
+    command.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  await act(async () => button("Authorize commands once").click())
+  expect(window.cowork.db.workflows.update).toHaveBeenCalled()
+  expect(window.cowork.db.workflows.authorizeCommands).not.toHaveBeenCalled()
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("npm test")
+  const confirm = Array.from(document.querySelectorAll("button")).find((node) => node.textContent === "Authorize commands")!
+  await act(async () => confirm.click())
+  expect(window.cowork.db.workflows.authorizeCommands).toHaveBeenCalledWith("code-review", "review-token")
+  expect(container.textContent).toContain("Commands authorized for future runs")
+  await act(async () => button("Revoke authorization").click())
+  expect(window.cowork.db.workflows.revokeCommands).toHaveBeenCalledWith("code-review")
+  expect(container.textContent).toContain("Commands need setup authorization")
+})
+
+it("cancels command review without authorizing and keeps failures inside the dialog", async () => {
+  await openCodeReview()
+  await act(async () => button("Add Command step").click())
+  const command = container.querySelector<HTMLTextAreaElement>('textarea[id$="-command"]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(command, "npm test")
+    command.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  await act(async () => button("Authorize commands once").click())
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Full host access")
+  expect(document.activeElement?.textContent).toBe("Cancel")
+  await act(async () => document.getElementById("cancel-command-authorization")!.click())
+  expect(window.cowork.db.workflows.authorizeCommands).not.toHaveBeenCalled()
+  await act(async () => button("Authorize commands once").click())
+  vi.mocked(window.cowork.db.workflows.authorizeCommands).mockRejectedValueOnce(new Error("Commands changed. Review them again."))
+  const confirm = Array.from(document.querySelectorAll("button")).find((node) => node.textContent === "Authorize commands")!
+  await act(async () => confirm.click())
+  expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain("Review them again")
+  expect(confirm.disabled).toBe(true)
 })

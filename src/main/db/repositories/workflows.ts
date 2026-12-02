@@ -3,6 +3,7 @@ import { getDb } from "../connection"
 import { REASONING_EFFORT_PATTERN } from "../../../shared/reasoning-effort"
 import {
   isWorkflowOrigin,
+  workflowStepProblem,
   type WorkflowDefinition,
 } from "../../../shared/workflows"
 
@@ -51,6 +52,10 @@ export function importWorkflow(input: unknown): WorkflowDefinition {
       "id",
       "title",
       "instructions",
+      "type",
+      "command",
+      "timeoutMs",
+      "failurePolicy",
       "accountId",
       "modelId",
       "effort",
@@ -130,7 +135,10 @@ export function validateWorkflow(
         typeof step.id !== "string" ||
         !step.id ||
         typeof step.title !== "string" ||
-        typeof step.instructions !== "string" ||
+        (step.type !== undefined && step.type !== "agent" && step.type !== "command") ||
+        (step.type === "command" && !!workflowStepProblem(step)) ||
+        (step.type !== "command" && (step.command !== undefined || step.timeoutMs !== undefined || step.failurePolicy !== undefined)) ||
+        (step.type !== "command" && typeof step.instructions !== "string") ||
         (step.accountId != null && typeof step.accountId !== "string") ||
         (step.modelId != null && typeof step.modelId !== "string") ||
         !isEffort(step.effort) ||

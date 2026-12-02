@@ -19,6 +19,8 @@ import {
 import { CSS } from "@dnd-kit/utilities"
 import { ScreenHeader } from "@/components/screen-header"
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog"
+import type { WorkflowCommandReview } from "../../../shared/workflow-runs"
 import {
   Collapsible,
   CollapsibleContent,
@@ -295,7 +297,7 @@ function SortableStep({
                   aria-hidden="true"
                   className="block truncate text-xs text-muted-foreground"
                 >
-                  {agentLabel} / {selectedModel?.label ?? "Default model"}
+                  {step.type === "command" ? "Command" : `${agentLabel} / ${selectedModel?.label ?? "Default model"}`}
                   {shownEffort ? ` - ${effortLabel(shownEffort)} effort` : ""}
                   {step.validateCompletion ? " / Completion check on" : ""}
                   {step.browser ? " / Browser" : ""}
@@ -328,6 +330,35 @@ function SortableStep({
                 }
               />
             </div>
+            {step.type === "command" ? (
+              <>
+                <div className="space-y-2">
+                  <Label htmlFor={`${step.id}-command`}>Command</Label>
+                  <Textarea id={`${step.id}-command`} rows={6} value={step.command ?? ""}
+                    onBlur={onSave} onChange={(event) => onChange({ ...step, command: event.target.value })} />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor={`${step.id}-timeout`}>Timeout (milliseconds; blank means no timeout)</Label>
+                  <Input id={`${step.id}-timeout`} type="number" min={1} max={5400000}
+                    value={step.timeoutMs === null ? "" : step.timeoutMs ?? 300000}
+                    onBlur={onSave} onChange={(event) => onChange({ ...step,
+                      timeoutMs: event.target.value === "" ? null : Number(event.target.value) })} />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor={`${step.id}-failure`}>On failure</Label>
+                  <select id={`${step.id}-failure`} className="w-full rounded-md border bg-background p-2"
+                    value={step.failurePolicy ?? "stop"} onChange={(event) => {
+                      onChange({ ...step, failurePolicy: event.target.value as WorkflowStep["failurePolicy"] })
+                      onSave()
+                    }}>
+                    <option value="stop">Stop workflow (default)</option>
+                    <option value="continue">Continue, retaining failure</option>
+                    <option value="interpret">Continue for later Agent interpretation</option>
+                  </select>
+                </div>
+                <p className="text-xs text-muted-foreground">Runs in the workspace selected for each run, using its saved execution environment. Pause terminates the command; resume starts a new attempt. Earlier side effects are not undone.</p>
+              </>
+            ) : (<>
             <div className="space-y-2">
               <Label htmlFor={`${step.id}-instructions`}>Instructions</Label>
               <Textarea
@@ -887,6 +918,7 @@ function SortableStep({
                 )}
               </CollapsibleContent>
             </Collapsible>
+            </>)}
           </div>
         </CollapsibleContent>
       </Collapsible>
@@ -944,6 +976,55 @@ export function WorkflowDetail({
     string | null
   >(null)
   const [saveState, setSaveState] = useState("Saved")
+  const [commandsAuthorized, setCommandsAuthorized] = useState(false)
+  const [authorizing, setAuthorizing] = useState(false)
+  const [commandReview, setCommandReview] = useState<WorkflowCommandReview | null>(null)
+  const [authorizationError, setAuthorizationError] = useState<string | null>(null)
+  const commandSignature = JSON.stringify(workflow.steps.filter((step) => step.type === "command")
+    .map(({ id, command }) => ({ id, command })))
+  useEffect(() => {
+    let cancelled = false
+    setCommandsAuthorized(false)
+    if (saveState !== "Saved" || !window.cowork.db.workflows.commandAuthorization) return
+    void window.cowork.db.workflows.commandAuthorization(workflow.id).then(
+      (status) => { if (!cancelled) setCommandsAuthorized(status.authorized) },
+      () => { if (!cancelled) setCommandsAuthorized(false) }
+    )
+    return () => { cancelled = true }
+  }, [workflow.id, commandSignature, saveState])
+
+  async function authorizeCommands() {
+    setAuthorizing(true)
+    try {
+      save()
+      await saves.current
+      if (saved.current !== JSON.stringify(latest.current))
+        throw new Error("Save the workflow successfully before authorizing commands.")
+      const review = await window.cowork.db.workflows.reviewCommands(workflow.id)
+      setAuthorizationError(null)
+      setCommandReview(review)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not authorize commands")
+    } finally {
+      setAuthorizing(false)
+    }
+  }
+  async function confirmCommands() {
+    if (!commandReview) return
+    setAuthorizing(true)
+    setAuthorizationError(null)
+    try {
+      const authorized = await window.cowork.db.workflows.authorizeCommands(workflow.id, commandReview.token)
+      if (authorized) {
+        setCommandsAuthorized(true)
+        setCommandReview(null)
+      }
+    } catch (error) {
+      setAuthorizationError(error instanceof Error ? error.message : "Could not authorize commands. Close this dialog and review again.")
+    } finally {
+      setAuthorizing(false)
+    }
+  }
   const latest = useRef(workflow)
   const saved = useRef(JSON.stringify(workflow))
   const queued = useRef(saved.current)
@@ -1035,6 +1116,40 @@ export function WorkflowDetail({
       data-slot="workflow-detail"
       className="flex min-h-0 min-w-0 flex-1 flex-col bg-background pt-11 text-sm text-foreground"
     >
+      <Dialog open={commandReview !== null} onOpenChange={(open) => { if (!open && !authorizing) setCommandReview(null) }}>
+        <DialogContent className="flex max-h-[85dvh] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl" showCloseButton={!authorizing}
+          onOpenAutoFocus={(event) => { event.preventDefault(); document.getElementById("cancel-command-authorization")?.focus() }}>
+          <DialogHeader className="shrink-0 border-b p-5 pr-12">
+            <DialogTitle>Authorize workflow commands</DialogTitle>
+            <DialogDescription>Review what {commandReview?.workflowName} can run without asking again.</DialogDescription>
+          </DialogHeader>
+          <div className="min-h-0 space-y-5 overflow-y-auto p-5">
+            <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-2 text-sm">
+              <dt className="text-muted-foreground">Runs in</dt><dd className="break-words">{commandReview?.environment}</dd>
+              <dt className="text-muted-foreground">Workspace</dt><dd>Any workspace you select when starting this workflow</dd>
+              <dt className="text-muted-foreground">Applies to</dt><dd>Future runs and retries on this computer</dd>
+            </dl>
+            <section aria-label="Commands to authorize" className="space-y-3">
+              <h3 className="font-medium">{commandReview?.commands.length} {commandReview?.commands.length === 1 ? "command" : "commands"} to authorize</h3>
+              {commandReview?.commands.map((step) => (
+                <div key={step.id} className="overflow-hidden rounded-lg border">
+                  <h4 className="border-b px-3 py-2 text-sm font-medium">{step.title}</h4>
+                  <pre className="max-h-56 overflow-auto bg-muted/40 p-3 font-mono text-xs leading-relaxed" tabIndex={0} aria-label={`Command: ${step.title}`}><code>{step.command}</code></pre>
+                </div>
+              ))}
+            </section>
+            <div className="space-y-2 text-xs leading-relaxed text-muted-foreground">
+              <p className="text-foreground">Only run this workflow in workspaces you trust. These commands can execute workspace code with the access shown above.</p>
+              <p>Changing a command or its execution environment requires authorization again. You can revoke access in this workflow’s settings. Authorization stays on this computer and isn’t included in exports. Hard safety blocks still apply.</p>
+            </div>
+            {authorizationError && <p role="alert" className="text-sm text-destructive">{authorizationError}</p>}
+          </div>
+          <DialogFooter className="m-0 shrink-0 rounded-b-xl">
+            <Button id="cancel-command-authorization" variant="outline" disabled={authorizing} onClick={() => setCommandReview(null)}>Cancel</Button>
+            <Button disabled={authorizing || !!authorizationError} onClick={() => void confirmCommands()}>{authorizing ? "Authorizing…" : "Authorize commands"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <ScreenHeader
         title={workflow.name}
         onBack={onBack}
@@ -1079,6 +1194,25 @@ export function WorkflowDetail({
               />
             </div>
           </div>
+          {workflow.steps.some((step) => step.type === "command") && (
+            <section aria-label="Command authorization" className="space-y-3 rounded-lg border p-4">
+              <h3 className="font-medium">Command authorization</h3>
+              <p className="text-xs text-muted-foreground">
+                Authorize once during setup to run these commands unattended in any selected workspace.
+                Command or execution environment changes need authorization again. Imports are not pre-authorized.
+              </p>
+              <p role="status">{commandsAuthorized ? "Commands authorized for future runs" : "Commands need setup authorization"}</p>
+              <Button variant="outline" disabled={authorizing} onClick={() => void authorizeCommands()}>
+                {authorizing ? "Authorizing…" : commandsAuthorized ? "Review command authorization" : "Authorize commands once"}
+              </Button>
+              {commandsAuthorized && <Button variant="ghost" disabled={authorizing} onClick={async () => {
+                try {
+                  await window.cowork.db.workflows.revokeCommands(workflow.id)
+                  setCommandsAuthorized(false)
+                } catch { toast.error("Could not revoke command authorization") }
+              }}>Revoke authorization</Button>}
+            </section>
+          )}
           <section aria-label="Workflow steps" className="space-y-3">
             <div className="flex items-start justify-between gap-4">
               <div>
@@ -1088,6 +1222,13 @@ export function WorkflowDetail({
                   keys, and Space again.
                 </p>
               </div>
+              <div className="flex gap-2">
+              <Button variant="outline" onClick={() => {
+                const id = crypto.randomUUID()
+                setNewStepId(id)
+                change({ ...latest.current, steps: [...latest.current.steps,
+                  { id, type: "command", title: "New command", instructions: "", command: "", timeoutMs: 300000, failurePolicy: "stop" }] })
+              }}><Plus className="size-4" />Add Command step</Button>
               <Button
                 id="add-workflow-step"
                 variant="outline"
@@ -1105,8 +1246,9 @@ export function WorkflowDetail({
                 }}
               >
                 <Plus className="size-4" />
-                Add step
+                Add Agent step
               </Button>
+              </div>
             </div>
             <DndContext
               sensors={sensors}

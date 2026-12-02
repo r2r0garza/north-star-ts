@@ -197,3 +197,25 @@ describe("workflow browser and Electron capabilities", () => {
     expect(() => importWorkflow(bad)).toThrow("Invalid workflow")
   })
 })
+
+it("round trips mixed command steps without embedding runtime workspace settings", () => {
+  const source = definition()
+  source.steps.splice(1, 0, { id: "cmd", type: "command", title: "Test", instructions: "", command: "npm test", timeoutMs: null, failurePolicy: "interpret" })
+  const exported = serializeWorkflowExport(source)
+  const imported = importWorkflow(JSON.parse(exported))
+  expect(imported.steps.map((step) => step.type ?? "agent")).toEqual(["agent", "command", "agent"])
+  expect(imported.steps[1]).toMatchObject({ command: "npm test", timeoutMs: null, failurePolicy: "interpret" })
+  expect(exported).not.toContain("workspace")
+  expect(imported.steps[1].id).not.toBe("cmd")
+})
+it.each([
+  { command: "" }, { command: " " }, { command: 12 },
+  { timeoutMs: 0 }, { timeoutMs: -1 }, { timeoutMs: 1.5 }, { timeoutMs: 5400001 }, { timeoutMs: "100" },
+  { failurePolicy: null }, { failurePolicy: "ignore" }, { type: "shell" }, { workspace: "/private" },
+])("rejects invalid imported command fields %j", (fields) => {
+  const source = definition()
+  expect(() => importWorkflow({ ...source, steps: [{ id: "cmd", title: "Test", type: "command", command: "npm test", ...fields }] })).toThrow("Invalid workflow")
+})
+it("accepts commands without irrelevant agent instructions and accepts default timeout/policy", () => {
+  expect(importWorkflow({ ...definition(), steps: [{ id: "cmd", title: "Test", type: "command", command: "npm test" }] }).steps[0]).toMatchObject({ type: "command", command: "npm test" })
+})
