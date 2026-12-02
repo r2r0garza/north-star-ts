@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest"
 const wrapper = join(__dirname, "../../../scripts/with-node-sqlite.mjs")
 const node = process.execPath
 
-function setup() {
+function setup(holdFirstRestore = false) {
   const dir = mkdtempSync(join(tmpdir(), "north-star-native-"))
   const abi = join(dir, "abi")
   const restores = join(dir, "restores")
@@ -22,11 +22,11 @@ function setup() {
     ...process.env,
     NORTH_STAR_NATIVE_STATE_DIR: join(dir, "state"),
     NORTH_STAR_NATIVE_REBUILD: JSON.stringify([node, "-e", write("node")]),
-    // Leaves a half-built module for 1.5s, like an interrupted compile would.
+    // Hold the first rebuild until killed, rather than racing a timer on busy CI workers.
     NORTH_STAR_NATIVE_RESTORE: JSON.stringify([
       node,
       "-e",
-      `${write("partial")}; require("fs").appendFileSync(${JSON.stringify(restores)}, "x"); setTimeout(() => { ${write("electron")} }, 1500)`,
+      `require("fs").appendFileSync(${JSON.stringify(restores)}, "x"); ${write("partial")}; if (${holdFirstRestore} && require("fs").readFileSync(${JSON.stringify(restores)}, "utf8").length === 1) { setInterval(() => {}, 1000) } else { ${write("electron")} }`,
     ]),
   }
   const longTest = [
@@ -68,7 +68,7 @@ function alive(pid: number) {
 
 describe.skipIf(process.platform === "win32")("with-node-sqlite", () => {
   it("recovers when the session is killed mid-restore", async () => {
-    const t = setup()
+    const t = setup(true)
     const child = t.start([node, "-e", ""])
     await until(() => t.abi() === "partial")
     process.kill(-child.pid!, "SIGKILL")
