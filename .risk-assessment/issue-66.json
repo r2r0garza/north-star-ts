@@ -1,0 +1,94 @@
+{
+  "issue": 66,
+  "url": "https://github.com/r2r0garza/north-star-ts/issues/66",
+  "title": "070: Add first-class command steps to workflows",
+  "risk": "high",
+  "readiness": "ready_with_assumptions",
+  "hasRequiredInformation": true,
+  "summary": "The issue provides a user story, confirmed product decisions, field requirements, acceptance criteria, exclusions, and verification scenarios sufficient to begin implementation. Risk is high because a new executable step type crosses persisted workflow contracts, task lifecycle controls, platform shell/runtime safety, bounded output capture, and untrusted agent context. No feature implementation is included in this intake assessment.",
+  "readinessEvidence": [
+    "Agent and Command step responsibilities, run-selected workspace behavior, required result metadata, three failure policies, and stop-on-failure default are specified.",
+    "Backward compatibility, export/import portability, process cleanup, output bounds, trust labeling, and focused regression coverage are explicit acceptance criteria.",
+    "Existing workflow, Board command, environment, and bounded-result implementations provide concrete integration points without requiring a new execution backend."
+  ],
+  "risks": [
+    {
+      "area": "Execution safety and platform shell selection",
+      "severity": "high",
+      "evidence": [
+        "src/main/agent/env/types.ts:37-58 distinguishes exec timeout and Windows shell options from configured-shell spawnCommand behavior at lines 94-104.",
+        "src/main/kanban/card-runs.ts:1471-1507 supplies Board-specific timeout, shell, workspace, output callbacks, and abort signal."
+      ],
+      "impact": "Copying the Board execution path without checking configured runtime, shell, approval, filesystem and network controls could run commands with different permissions or shell semantics than requested.",
+      "mitigation": "Use the existing environment/runtime path and its safety gates; snapshot effective execution configuration for retries and test platform shell selection and denied execution. Do not introduce a raw unrestricted child-process backend."
+    },
+    {
+      "area": "Process lifecycle and failure progression",
+      "severity": "high",
+      "evidence": [
+        "src/main/workflows/service.ts:311-345 restarts tasks for retry and selects the first non-completed step for feedback.",
+        "src/main/workflows/service.ts:363-390 skips only completed steps and creates agent conversations for the remaining steps."
+      ],
+      "impact": "A continued failed command could be rerun unintentionally on resume; cancellation or retry races could leave orphaned processes or duplicate side effects.",
+      "mitigation": "Separate execution failure from progression eligibility, await process-tree termination before restart, persist attempt results, and test pause/resume/cancel/retry races and application restart."
+    },
+    {
+      "area": "Structured output, history, and trust boundaries",
+      "severity": "high",
+      "evidence": [
+        "src/shared/workflow-runs.ts:10-27 stores step results as nullable strings rather than structured command results.",
+        "src/main/agent/env/types.ts:14-34 documents stdout as combined stdout/stderr with optional stream-specific stderr.",
+        "src/main/kanban/command-output.ts:5-9 and 45-64 retain a bounded combined live-output tail, not separate persisted streams.",
+        "src/main/workflows/service.ts:71-88 labels prior results untrusted; src/main/tasks/bounded-results.ts:3-16 limits prior-result context."
+      ],
+      "impact": "Reusing combined output as real stdout loses stream identity; unbounded persistence or live IPC can exhaust resources, and command text could be confused with agent instructions.",
+      "mitigation": "Capture distinct stdout/stderr with byte limits at the runtime boundary, bound live transport and persisted history, retain exit/timeout/signal/spawn/truncation metadata, and serialize clearly labeled untrusted results into bounded later-step context. Avoid logging unrelated environment or runtime secrets."
+    },
+    {
+      "area": "Compatibility and cross-layer integration",
+      "severity": "medium",
+      "evidence": [
+        "src/shared/workflows.ts:3-29 requires instructions and exposes agent-only fields without a step discriminator.",
+        "src/main/workflows/service.ts:234-239 requires nonempty instructions and resolves an LLM target before starting the run.",
+        "src/main/db/repositories/workflows.ts:31-74 allowlists imported step fields; validation at lines 114-160 assumes agent fields.",
+        "src/main/workflow-export.ts:15-40 explicitly selects exported agent step fields.",
+        "src/main/db/workflow-schema.ts:66-85 persists workflow runs and step definitions as JSON."
+      ],
+      "impact": "Partial updates can reject legacy workflows, drop command fields on export, or require a model for command-only workflows.",
+      "mitigation": "Treat missing legacy type as Agent; update validation, serialization, run snapshots, editor, preload/IPC types where needed, and history UI together. Ensure command-only execution does not depend on model credentials. Test existing saved definitions and runs plus export/import round trips."
+    }
+  ],
+  "assumptions": [
+    "Legacy definitions and saved runs without a type discriminator retain Agent semantics; existing agent behavior is unchanged.",
+    "Because the issue excludes branching and defines no target-agent field, later-agent interpretation preserves sequential progression, including intervening commands, and makes the failed result available to the next later Agent. Validate that such a later Agent exists when this policy is selected; do not silently skip steps. This resolves the ambiguous phrase 'configured next Agent step' without adding routing.",
+    "Pause terminates an active command and waits for cleanup rather than suspending an operating-system process. Resume starts a new attempt with saved execution configuration and preserves the interrupted attempt. This prevents simultaneous duplicates but cannot undo or guarantee exactly-once command side effects.",
+    "Retries use the saved command, run workspace, effective shell/runtime configuration, timeout, and failure policy. Retry feedback must not rewrite deterministic command text.",
+    "Timeout defaults and no-timeout eligibility follow existing execution-environment safety limits; output byte caps must be explicit, bounded, and tested rather than relying only on prompt token limits.",
+    "Continue and later-agent-interpretation both retain failure metadata; their distinction is author intent and the latter's requirement for a later Agent, not automatic model execution or new conditional branching."
+  ],
+  "implementationSurfaces": [
+    "src/shared/workflows.ts and src/shared/workflow-runs.ts",
+    "src/main/db/repositories/workflows.ts and src/main/db/repositories/workflow-runs.ts",
+    "src/main/workflow-export.ts",
+    "src/main/workflows/service.ts and src/main/tasks/runner.ts",
+    "src/main/agent/env/types.ts and existing environment implementations",
+    "src/main/kanban/card-runs.ts and src/main/kanban/command-output.ts as precedents, not a new workflow dependency on Board state",
+    "src/main/tasks/bounded-results.ts",
+    "src/renderer/src/components/workflow-detail.tsx, run-detail.tsx, new-run-dialog.tsx, and workflow hooks",
+    "src/preload/index.ts and workflow IPC boundaries where the result/event contract changes",
+    "Workflow repository/import/export, service, renderer, task-runner, environment, command, and Board command regression tests"
+  ],
+  "verificationRequiredForImplementation": [
+    "Test typed step editing/reordering/removal, validation, legacy definitions and runs, command-only workflows without model setup, and portable import/export.",
+    "Test distinct bounded stdout/stderr, live output, exit metadata, spawn errors, timeout/termination/truncation states, and injection-like output as untrusted context.",
+    "Test all failure policies for success, non-zero exit, timeout, and spawn failure; verify preserved failed results do not cause accidental re-execution after progression.",
+    "Test two run-selected workspaces, saved retry configuration, configured platform shells/runtime profiles, approval enforcement, process-tree cleanup and lifecycle races.",
+    "Run focused workflow, task-runner, environment, command, and Board suites plus repository typecheck and tests. package.json defines no lint script; use an established lint command only if one is subsequently found, otherwise document its absence."
+  ],
+  "intakeVerification": [
+    "Reviewed supplied issue description and acceptance criteria against workflow types, persistence/import validation, export serialization, execution lifecycle, environment interfaces, Board command execution/output, and bounded prior-result code.",
+    "Inspected package.json verification scripts; typecheck and test exist, no lint script is declared.",
+    "No application code changed; runtime tests, builds, and interactive or cross-platform verification are outside this intake-only assessment."
+  ],
+  "blockers": []
+}
