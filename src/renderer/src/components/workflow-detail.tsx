@@ -974,6 +974,36 @@ export function WorkflowDetail({
     string | null
   >(null)
   const [saveState, setSaveState] = useState("Saved")
+  const [commandsAuthorized, setCommandsAuthorized] = useState(false)
+  const [authorizing, setAuthorizing] = useState(false)
+  const commandSignature = JSON.stringify(workflow.steps.filter((step) => step.type === "command")
+    .map(({ id, command }) => ({ id, command })))
+  useEffect(() => {
+    let cancelled = false
+    setCommandsAuthorized(false)
+    if (saveState !== "Saved" || !window.cowork.db.workflows.commandAuthorization) return
+    void window.cowork.db.workflows.commandAuthorization(workflow.id).then(
+      (status) => { if (!cancelled) setCommandsAuthorized(status.authorized) },
+      () => { if (!cancelled) setCommandsAuthorized(false) }
+    )
+    return () => { cancelled = true }
+  }, [workflow.id, commandSignature, saveState])
+
+  async function authorizeCommands() {
+    setAuthorizing(true)
+    try {
+      save()
+      await saves.current
+      if (saved.current !== JSON.stringify(latest.current))
+        throw new Error("Save the workflow successfully before authorizing commands.")
+      const authorized = await window.cowork.db.workflows.authorizeCommands(workflow.id)
+      if (authorized) setCommandsAuthorized(true)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not authorize commands")
+    } finally {
+      setAuthorizing(false)
+    }
+  }
   const latest = useRef(workflow)
   const saved = useRef(JSON.stringify(workflow))
   const queued = useRef(saved.current)
@@ -1109,6 +1139,25 @@ export function WorkflowDetail({
               />
             </div>
           </div>
+          {workflow.steps.some((step) => step.type === "command") && (
+            <section aria-label="Command authorization" className="space-y-3 rounded-lg border p-4">
+              <h3 className="font-medium">Command authorization</h3>
+              <p className="text-xs text-muted-foreground">
+                Authorize once during setup to run these commands unattended in any selected workspace.
+                Command or execution environment changes need authorization again. Imports are not pre-authorized.
+              </p>
+              <p role="status">{commandsAuthorized ? "Commands authorized for future runs" : "Commands need setup authorization"}</p>
+              <Button variant="outline" disabled={authorizing} onClick={() => void authorizeCommands()}>
+                {authorizing ? "Authorizing…" : commandsAuthorized ? "Review command authorization" : "Authorize commands once"}
+              </Button>
+              {commandsAuthorized && <Button variant="ghost" disabled={authorizing} onClick={async () => {
+                try {
+                  await window.cowork.db.workflows.revokeCommands(workflow.id)
+                  setCommandsAuthorized(false)
+                } catch { toast.error("Could not revoke command authorization") }
+              }}>Revoke authorization</Button>}
+            </section>
+          )}
           <section aria-label="Workflow steps" className="space-y-3">
             <div className="flex items-start justify-between gap-4">
               <div>

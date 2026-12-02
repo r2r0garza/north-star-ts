@@ -1145,6 +1145,9 @@ const api = {
         ipcRenderer.invoke("db:workspaces:delete", id) as Promise<void>,
     },
     workflows: {
+      commandAuthorization: (id: string) => ipcRenderer.invoke("workflows:command-authorization", id) as Promise<{ authorized: boolean; commandCount: number }>,
+      authorizeCommands: (id: string) => ipcRenderer.invoke("workflows:authorize-commands", id) as Promise<boolean>,
+      revokeCommands: (id: string) => ipcRenderer.invoke("workflows:revoke-commands", id) as Promise<void>,
       flush: (workflow: WorkflowDefinition) =>
         ipcRenderer.sendSync("db:workflows:flush", workflow) as { ok: boolean },
       delete: (id: string) =>

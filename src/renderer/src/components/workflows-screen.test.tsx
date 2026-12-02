@@ -141,6 +141,9 @@ beforeEach(() => {
     },
     db: {
       workflows: {
+        commandAuthorization: vi.fn(async () => ({ authorized: false, commandCount: 1 })),
+        authorizeCommands: vi.fn(async () => true),
+        revokeCommands: vi.fn(async () => {}),
         importFile: vi.fn(async () => ({ canceled: true })),
         export: vi.fn(async () => ({ canceled: true })),
         flush: vi.fn((updated: (typeof EXAMPLE_WORKFLOWS)[number]) => {
@@ -1991,4 +1994,21 @@ it("edits, reorders and removes a Command step without agent controls", async ()
   expect(stepTitles()[0]).toBe("1.New command")
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Delete step 1: New command"]')!.click())
   expect(stepTitles()).toHaveLength(3)
+})
+
+it("authorizes commands once from workflow setup and supports revocation", async () => {
+  await openCodeReview()
+  await act(async () => button("Add Command step").click())
+  const command = container.querySelector<HTMLTextAreaElement>('textarea[id$="-command"]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(command, "npm test")
+    command.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  await act(async () => button("Authorize commands once").click())
+  expect(window.cowork.db.workflows.update).toHaveBeenCalled()
+  expect(window.cowork.db.workflows.authorizeCommands).toHaveBeenCalledWith("code-review")
+  expect(container.textContent).toContain("Commands authorized for future runs")
+  await act(async () => button("Revoke authorization").click())
+  expect(window.cowork.db.workflows.revokeCommands).toHaveBeenCalledWith("code-review")
+  expect(container.textContent).toContain("Commands need setup authorization")
 })

@@ -19,6 +19,8 @@ function run(
   signal = new AbortController().signal
 ) {
   return executeWorkflowCommand({
+    workflowId: "workflow",
+    stepId: "step",
     command,
     workspace,
     timeoutMs,
@@ -41,6 +43,8 @@ it.skipIf(process.platform === "win32")(
     const secondWorkspace = mkdtempSync(join(tmpdir(), "workflow-other-"))
     try {
       const second = await executeWorkflowCommand({
+        workflowId: "workflow",
+        stepId: "step",
         command: "pwd",
         workspace: secondWorkspace,
         timeoutMs: 10000,

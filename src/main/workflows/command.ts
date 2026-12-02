@@ -1,3 +1,4 @@
+import { workflowCommandAuthorized } from "./command-authorization"
 import { StringDecoder } from "node:string_decoder"
 import { createEnvironment } from "../agent/env/factory"
 import { makePolicyEngine } from "../agent/approval/engine"
@@ -11,6 +12,8 @@ import { WORKFLOW_COMMAND_TIMEOUT_MS } from "../../shared/workflows"
 export const WORKFLOW_OUTPUT_BYTES = 64 * 1024
 
 export async function executeWorkflowCommand(input: {
+  workflowId: string
+  stepId: string
   command: string
   workspace: string
   runId: string
@@ -45,9 +48,22 @@ export async function executeWorkflowCommand(input: {
           : "host-access",
     }
   )
-  if (decision.level !== "allow")
+  if (
+    decision.level === "hard_block" ||
+    decision.level === "require_explicit_approval"
+  )
+    throw new Error(`Command execution blocked: ${decision.reason}`)
+  if (
+    decision.level !== "allow" &&
+    !workflowCommandAuthorized(
+      input.workflowId,
+      input.stepId,
+      input.command,
+      config
+    )
+  )
     throw new Error(
-      `Command execution requires authorization: ${decision.reason}`
+      "Command execution requires setup authorization. Open this workflow in the library and choose Authorize commands once."
     )
   let env: Awaited<ReturnType<typeof createEnvironment>> | undefined
   let timer: ReturnType<typeof setTimeout> | undefined

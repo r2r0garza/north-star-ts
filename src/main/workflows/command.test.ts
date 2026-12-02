@@ -8,6 +8,7 @@ import { executeWorkflowCommand, WORKFLOW_OUTPUT_BYTES } from "./command"
 
 const state = vi.hoisted(() => ({
   decide: vi.fn(),
+  authorized: vi.fn(),
   create: vi.fn(),
   spawn: vi.fn(),
   dispose: vi.fn(),
@@ -19,7 +20,12 @@ vi.mock("../agent/env/factory", () => ({ createEnvironment: state.create }))
 vi.mock("../agent/approval/engine", () => ({
   makePolicyEngine: () => ({ decide: state.decide }),
 }))
+vi.mock("./command-authorization", () => ({
+  workflowCommandAuthorized: state.authorized,
+}))
 const base = {
+  workflowId: "workflow",
+  stepId: "step",
   command: "npm test",
   workspace: "/selected",
   runId: "run",
@@ -44,6 +50,7 @@ beforeEach(() => {
   state.data = undefined
   state.exit = undefined
   state.decide.mockReturnValue({ level: "allow" })
+  state.authorized.mockReturnValue(false)
   state.create.mockResolvedValue({
     spawnCommand: state.spawn,
     dispose: state.dispose,
@@ -174,7 +181,40 @@ it.each(["hard_block", "require_approval", "require_explicit_approval"])(
   "fails closed for %s without starting an environment",
   async (level) => {
     state.decide.mockReturnValue({ level, reason: "not authorized" })
-    await expect(run()).rejects.toThrow("authorization")
+    await expect(run()).rejects.toThrow(
+      level === "require_approval" ? "setup authorization" : "blocked"
+    )
+    expect(state.create).not.toHaveBeenCalled()
+  }
+)
+
+it("runs repeatedly with setup authorization and no execution-time prompt", async () => {
+  state.decide.mockReturnValue({
+    level: "require_approval",
+    reason: "local backend",
+  })
+  state.authorized.mockReturnValue(true)
+  for (let attempt = 0; attempt < 2; attempt++) {
+    state.exit = undefined
+    const pending = run()
+    await vi.waitFor(() => expect(state.exit).toBeDefined())
+    state.exit!({ exitCode: 0, signal: null })
+    expect(await pending).toMatchObject({ exitCode: 0 })
+  }
+  expect(state.authorized).toHaveBeenCalledWith(
+    "workflow",
+    "step",
+    "npm test",
+    base.config
+  )
+  expect(state.spawn).toHaveBeenCalledTimes(2)
+})
+it.each(["hard_block", "require_explicit_approval"])(
+  "does not bypass %s even with a saved grant",
+  async (level) => {
+    state.authorized.mockReturnValue(true)
+    state.decide.mockReturnValue({ level, reason: "protected" })
+    await expect(run()).rejects.toThrow("blocked")
     expect(state.create).not.toHaveBeenCalled()
   }
 )
