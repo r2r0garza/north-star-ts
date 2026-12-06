@@ -585,6 +585,14 @@ it("shows the parallel-commands switch only with worktrees off, and saves both",
   await openGeneral()
   expect(document.querySelector("#kb-worktrees")).not.toBeNull()
   expect(document.querySelector("#kb-parallel")).toBeNull()
+  const guidance = document.querySelector(
+    "#kb-worktrees-description"
+  )!.textContent!
+  expect(guidance).toContain("Up to 4 worktree-backed commands")
+  expect(guidance).toContain("without an extra switch")
+  expect(guidance).toContain(
+    "Cards sharing your checkout still run one at a time"
+  )
   await act(async () =>
     (document.querySelector("#kb-worktrees") as HTMLButtonElement).click()
   )
@@ -597,6 +605,24 @@ it("shows the parallel-commands switch only with worktrees off, and saves both",
     { worktrees: boolean; parallelCommands: boolean },
   ]
   expect(saved[1]).toMatchObject({ worktrees: false, parallelCommands: true })
+})
+
+it("explains that blank WIP preserves board caps and shared-checkout safety", async () => {
+  await act(async () =>
+    root.render(
+      <KanbanSettingsSheet graph={graph} onClose={vi.fn()} onSaved={vi.fn()} />
+    )
+  )
+  await click("Add column")
+  expect(
+    document.querySelector("#kb-column-wip")?.getAttribute("placeholder")
+  ).toBe("No column limit")
+  const guidance = document.querySelector("#kb-column-wip-note")!.textContent!
+  expect(guidance).toContain("Blank adds no column limit")
+  expect(guidance).toContain("4 commands at once")
+  expect(guidance).toContain(
+    "Blank does not enable shared-checkout parallelism"
+  )
 })
 
 it("hides the worktrees switch when the workspace has no repos", async () => {

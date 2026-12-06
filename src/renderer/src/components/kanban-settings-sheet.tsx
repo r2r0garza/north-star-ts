@@ -1146,8 +1146,12 @@ export function KanbanSettingsSheet({
                         {graph.layout === "repos"
                           ? "Each card gets its own folder, and its agent opens a worktree for each repo it changes. Cards work in parallel."
                           : "Each card gets its own worktree and branch, so cards work in parallel."}{" "}
-                        Off: cards work in your checkout, one at a time. A card
-                        can override this before it first runs.
+                        Up to {MAX_PARALLEL_COMMANDS} worktree-backed commands
+                        run at once across the board, without an extra switch.
+                        Cards sharing your checkout still run one at a time.
+                        Off: cards work in your checkout; command parallelism
+                        requires the switch below. A card can override Worktrees
+                        before it first runs.
                       </p>
                     </div>
                     <Switch
@@ -1676,7 +1680,7 @@ export function KanbanSettingsSheet({
                           type="number"
                           min={1}
                           max={MAX_WIP_LIMIT}
-                          placeholder="No limit"
+                          placeholder="No column limit"
                           className="w-32"
                           aria-describedby="kb-column-wip-note"
                           value={col.wipLimit ?? ""}
@@ -1692,8 +1696,11 @@ export function KanbanSettingsSheet({
                           id="kb-column-wip-note"
                           className="text-xs text-muted-foreground"
                         >
-                          1–{MAX_WIP_LIMIT}. A board runs at most{" "}
-                          {MAX_WIP_LIMIT} agents at once.
+                          1–{MAX_WIP_LIMIT}. Blank adds no column limit. A board
+                          runs at most {MAX_WIP_LIMIT} agents and, with
+                          Worktrees or command parallelism enabled,{" "}
+                          {MAX_PARALLEL_COMMANDS} commands at once. Blank does
+                          not enable shared-checkout parallelism.
                         </span>
                       </div>
                     </div>
