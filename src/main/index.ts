@@ -1559,7 +1559,7 @@ app.whenReady().then(async () => {
     run: kanbanCardRuns.execute,
   })
   // kanban_command_run (plan 136.5): a user column's own command for one card.
-  // The column queue keeps it to one at a time per column.
+  // The board scheduler applies command concurrency and column WIP limits.
   taskRunner.registerKind(KANBAN_COMMAND_RUN_KIND, {
     autoResume: false,
     lane: "work",

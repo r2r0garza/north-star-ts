@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeEach, vi } from "vitest"
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
 import Database from "better-sqlite3"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import {
   existsSync,
   mkdirSync,
@@ -106,6 +106,7 @@ describe.skipIf(!sqliteLoads)("KanbanCardRuns", () => {
         cwd: string
         env: Record<string, string>
         timeoutMs: number | null
+        signal: AbortSignal
         onStarted?: () => void
         onOutput?: import("../agent/env/types").ExecOptions["onOutput"]
         shell?: string
@@ -938,15 +939,234 @@ describe.skipIf(!sqliteLoads)("KanbanCardRuns", () => {
       expect(commands[0]).toMatchObject({ cwd: workspace })
     })
 
-    it("ignores parallel commands while the board uses worktrees", async () => {
-      const { board: b, cols } = customBoard([
-        { name: "A", owner: "user", command: "a" },
-      ])
-      kanban.setRunSettings(b.id, { worktrees: true, parallelCommands: true })
-      kanban.applySync(b.id, [item("1"), item("2")])
-      for (const c of kanban.listCards(b.id))
-        await cards.enter(c.id, cols[0].id)
-      expect(enqueued).toHaveLength(1)
+    describe("isolated command concurrency", () => {
+      const processes = new Map<string, ReturnType<typeof spawn>>()
+      const executions: Promise<unknown>[] = []
+      const controllers = new Map<string, AbortController>()
+      let launched = 0
+
+      beforeEach(() => {
+        processes.clear()
+        executions.length = 0
+        controllers.clear()
+        launched = 0
+        vi.spyOn(upstream, "runCommand").mockImplementation(
+          async (_command, _board, opts) => {
+            const id = opts.env.KANBAN_CARD_ID
+            const child = spawn(
+              process.execPath,
+              [
+                "-e",
+                'console.log("started"); process.stdin.resume(); process.stdin.on("end", () => { console.log("done"); process.exit(0) })',
+              ],
+              { cwd: opts.cwd, stdio: ["pipe", "pipe", "pipe"] }
+            )
+            processes.set(id, child)
+            let output = ""
+            const stop = () => child.kill()
+            opts.signal.addEventListener("abort", stop)
+            return await new Promise<CommandRunResult>((resolve, reject) => {
+              child.on("spawn", () => opts.onStarted?.())
+              child.on("error", reject)
+              child.stdout!.on("data", (data: Buffer) => {
+                output += data.toString()
+                opts.onOutput?.({ stream: "stdout", data })
+              })
+              child.on("close", (exitCode, signal) => {
+                opts.signal.removeEventListener("abort", stop)
+                resolve({ exitCode, signal, output, timedOut: false })
+              })
+            })
+          }
+        )
+        vi.mocked(runner.cancel).mockImplementation((id) => {
+          controllers.get(id)?.abort()
+        })
+      })
+
+      afterEach(async () => {
+        for (const child of processes.values()) child.kill()
+        await Promise.all(executions)
+        vi.restoreAllMocks()
+        vi.mocked(runner.cancel).mockReset()
+      })
+
+      function launch() {
+        while (launched < enqueued.length) {
+          const task = enqueued[launched++]
+          const controller = new AbortController()
+          controllers.set(task.id, controller)
+          executions.push(execCommand(task, controller.signal))
+        }
+      }
+
+      async function running(ids: string[]) {
+        await vi.waitFor(() => {
+          for (const id of ids) {
+            expect(processes.get(id)?.exitCode).toBeNull()
+            expect(cards.runs(id)[0].commandOutput).toMatchObject({
+              status: "running",
+              output: "started\n",
+            })
+          }
+        })
+      }
+
+      async function setup(count: number, wipLimit: number | null = null) {
+        const result = customBoard([
+          {
+            name: "A",
+            owner: "user",
+            command: "a",
+            outcomes: [{ name: "passed", next: "wait" }],
+            wipLimit,
+          },
+          {
+            name: "B",
+            owner: "user",
+            command: "b",
+            outcomes: [{ name: "passed", next: "wait" }],
+          },
+        ])
+        kanban.setRunSettings(result.board.id, {
+          worktrees: true,
+          parallelCommands: false,
+        })
+        kanban.applySync(
+          result.board.id,
+          Array.from({ length: count }, (_, i) => item(String(i + 1)))
+        )
+        return { ...result, all: kanban.listCards(result.board.id) }
+      }
+
+      it("starts three real processes in separate worktrees without the parallel switch", async () => {
+        const { all, cols } = await setup(3)
+        for (const card of all) await cards.enter(card.id, cols[0].id)
+        launch()
+        await running(all.map((c) => c.id))
+        const dirs = all.map((c) => cards.runs(c.id)[0].commandOutput!.cwd)
+        expect(new Set(dirs).size).toBe(3)
+        for (const [i, card] of all.entries()) {
+          expect(realpathSync(dirs[i])).toBe(
+            realpathSync(kanban.getCard(card.id)!.worktree!)
+          )
+          processes.get(card.id)!.stdin!.end()
+        }
+        await Promise.all(executions)
+        for (const card of all)
+          expect(cards.runs(card.id)[0].commandOutput).toMatchObject({
+            status: "exited",
+            exitCode: 0,
+            output: "started\ndone\n",
+          })
+      })
+
+      it.each([false, true])(
+        "caps real commands at four and refills after stop (split columns: %s)",
+        async (split) => {
+          const { all, cols } = await setup(5)
+          for (const [i, card] of all.entries())
+            await cards.enter(card.id, cols[split ? i % 2 : 0].id)
+          launch()
+          await running(all.slice(0, 4).map((c) => c.id))
+          expect(cards.queued(all[4].id)).toBe(true)
+          expect(cards.runs(all[4].id)[0].commandOutput!.status).toBe("queued")
+          cards.stop(all[0].id)
+          expect(enqueued).toHaveLength(4)
+          await vi.waitFor(() => expect(enqueued).toHaveLength(5))
+          expect(processes.get(all[0].id)!.signalCode).not.toBeNull()
+          launch()
+          await running(all.slice(1).map((c) => c.id))
+          expect(cards.runs(all[0].id)[0].commandOutput!.status).toBe("stopped")
+        }
+      )
+
+      it("applies column WIP without blocking another column and refills after failure", async () => {
+        const { all, cols } = await setup(4, 2)
+        for (const card of all.slice(0, 3))
+          await cards.enter(card.id, cols[0].id)
+        await cards.enter(all[3].id, cols[1].id)
+        launch()
+        await running([all[0].id, all[1].id, all[3].id])
+        expect(cards.queued(all[2].id)).toBe(true)
+        processes.get(all[0].id)!.kill()
+        await vi.waitFor(() => expect(enqueued).toHaveLength(4))
+        launch()
+        await running([all[1].id, all[2].id, all[3].id])
+        expect(kanban.getCard(all[0].id)!.runState).toBe("failed")
+      })
+
+      it.each([false, true])(
+        "preserves shared-checkout process overlap opt-in (parallel: %s)",
+        async (parallelCommands) => {
+          const { board: b, all, cols } = await setup(2)
+          kanban.setRunSettings(b.id, { worktrees: false, parallelCommands })
+          for (const card of all) await cards.enter(card.id, cols[0].id)
+          launch()
+          await running(parallelCommands ? all.map((c) => c.id) : [all[0].id])
+          expect(cards.queued(all[1].id)).toBe(!parallelCommands)
+          if (!parallelCommands) {
+            processes.get(all[0].id)!.stdin!.end()
+            await executions[0]
+            launch()
+            await running([all[1].id])
+          }
+          for (const card of all)
+            expect(cards.runs(card.id)[0].commandOutput!.cwd).toBe(workspace)
+        }
+      )
+
+      it.each([false, true])(
+        "does not implicitly parallelize commands when worktrees are unavailable (parallel: %s)",
+        async (parallelCommands) => {
+          workspace = mkdtempSync(path.join(tmpdir(), "kanban-no-git-"))
+          const { board: b, all, cols } = await setup(2)
+          kanban.setRunSettings(b.id, { worktrees: true, parallelCommands })
+          for (const card of all) await cards.enter(card.id, cols[0].id)
+          launch()
+          await running(parallelCommands ? all.map((c) => c.id) : [all[0].id])
+          expect(cards.queued(all[1].id)).toBe(!parallelCommands)
+        }
+      )
+
+      it("refills board capacity after successful completion", async () => {
+        const { all, cols } = await setup(5)
+        for (const card of all) await cards.enter(card.id, cols[0].id)
+        launch()
+        await running(all.slice(0, 4).map((c) => c.id))
+        processes.get(all[0].id)!.stdin!.end()
+        await vi.waitFor(() => expect(enqueued).toHaveLength(5))
+        launch()
+        await running(all.slice(1).map((c) => c.id))
+        expect(cards.runs(all[0].id)[0].commandOutput!.exitCode).toBe(0)
+      })
+
+      it.each([false, true])(
+        "serializes shared overrides across columns, skipping them for isolated work (saved parallel: %s)",
+        async (parallelCommands) => {
+          const { board: b, all, cols } = await setup(3, 1)
+          kanban.setRunSettings(b.id, { worktrees: true, parallelCommands })
+          for (const card of all.slice(0, 2))
+            expect(cards.setOwnWorktree(card.id, false)).toEqual({ ok: true })
+          await cards.enter(all[0].id, cols[0].id)
+          await cards.enter(all[1].id, cols[1].id)
+          await cards.enter(all[2].id, cols[1].id)
+          expect(enqueued.map((t) => t.input.cardId)).toEqual([
+            all[0].id,
+            all[2].id,
+          ])
+          launch()
+          await running([all[0].id, all[2].id])
+          expect(cards.runs(all[0].id)[0].commandOutput!.cwd).toBe(workspace)
+          expect(cards.queued(all[1].id)).toBe(true)
+          processes.get(all[0].id)!.stdin!.end()
+          await executions[0]
+          expect(cards.queued(all[1].id)).toBe(false)
+          launch()
+          await running([all[1].id, all[2].id])
+          expect(cards.runs(all[1].id)[0].commandOutput!.cwd).toBe(workspace)
+        }
+      )
     })
   })
 
@@ -1179,6 +1399,7 @@ describe.skipIf(!sqliteLoads)("KanbanCardRuns", () => {
         cards: [a, c],
         cols,
       } = commandBoard()
+      kanban.setRunSettings(b.id, { worktrees: false, parallelCommands: false })
       // A second user column with its own command.
       kanban.saveColumns(b.id, [
         ...cols.map((col) => ({ ...col })),
@@ -1209,6 +1430,10 @@ describe.skipIf(!sqliteLoads)("KanbanCardRuns", () => {
         cards: [a, c],
         cols,
       } = commandBoard()
+      kanban.setRunSettings(a.boardId, {
+        worktrees: false,
+        parallelCommands: false,
+      })
       const [dev, deploy] = cols
       await cards.enter(a.id, deploy.id)
       await cards.enter(c.id, deploy.id)
@@ -1246,6 +1471,10 @@ describe.skipIf(!sqliteLoads)("KanbanCardRuns", () => {
         cards: [a, c],
         cols,
       } = commandBoard()
+      kanban.setRunSettings(a.boardId, {
+        worktrees: false,
+        parallelCommands: false,
+      })
       await cards.enter(a.id, cols[1].id)
       await cards.enter(c.id, cols[1].id)
       expect(cards.stop(c.id)).toEqual({ ok: true })

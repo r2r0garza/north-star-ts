@@ -101,8 +101,6 @@ export const WORKSPACE_ROOT_NAME = "kanban-workspace"
 const cardBranch = (board: KanbanBoard, card: KanbanCard) =>
   `ns/kanban/${board.id}/${card.externalId.replace(/[^a-zA-Z0-9._-]/g, "-")}`
 
-// Command columns run cards in parallel only on a board without worktrees
-// (136.6): the user's commands then isolate their own work.
 // The renderer skips the "task finished" notification for a quiet task.
 function quietColumn(board: KanbanBoard, column?: KanbanColumn): boolean {
   return !board.notifications && !column?.notify
@@ -324,6 +322,8 @@ export class KanbanCardRuns {
   // A command run's one-off command (by run id). shortcut: in memory, like
   // agentInputs above.
   private readonly commandOverrides = new Map<string, string>()
+  // Stopped processes retain capacity until their executor has settled.
+  private readonly executingCommands = new Map<string, KanbanCardRun>()
 
   constructor(
     private readonly runner: TaskRunner,
@@ -884,32 +884,38 @@ export class KanbanCardRuns {
     }
   }
 
-  // Start waiting commands: with parallel commands, up to
-  // MAX_PARALLEL_COMMANDS across the board; otherwise one per column.
+  // Worktree boards and explicit shared parallel mode use the board cap.
+  // Shared-checkout commands on worktree boards still serialize.
   private startNextCommands(boardId: string): void {
     const board = kanban.getBoard(boardId)
     if (!board) return
     const runs = kanban.listBoardRuns(boardId, "command")
     const columns = kanban.listColumns(boardId)
-    const waiting = underWip(
-      runs.filter((r) => !r.taskId),
-      columns,
-      workingPerColumn(boardId)
-    )
-    const toStart = parallelCommands(board)
-      ? waiting.slice(
-          0,
-          Math.max(
-            0,
-            MAX_PARALLEL_COMMANDS - runs.filter((r) => r.taskId).length
-          )
-        )
-      : waiting.filter(
-          (r, i) =>
-            !runs.some((o) => o.taskId && o.columnId === r.columnId) &&
-            waiting.findIndex((o) => o.columnId === r.columnId) === i
-        )
-    for (const next of toStart) {
+    const active = runs.filter((r) => r.taskId)
+    const working = workingPerColumn(boardId)
+    for (const run of this.executingCommands.values()) {
+      if (
+        kanban.getCard(run.cardId)?.boardId !== boardId ||
+        active.some((r) => r.id === run.id)
+      )
+        continue
+      active.push(run)
+      working.set(
+        run.columnId ?? "",
+        (working.get(run.columnId ?? "") ?? 0) + 1
+      )
+    }
+    const worktreeBoard =
+      board.worktrees && workspaceLayout(board.workspace).layout !== "none"
+    const parallel = worktreeBoard || parallelCommands(board)
+    const shared = (run: KanbanCardRun) =>
+      !(kanban.getCard(run.cardId)?.ownWorktree ?? board.worktrees)
+    for (const next of runs.filter((r) => !r.taskId)) {
+      if (parallel && active.length >= MAX_PARALLEL_COMMANDS) break
+      if (!parallel && active.some((r) => r.columnId === next.columnId))
+        continue
+      if (worktreeBoard && shared(next) && active.some(shared)) continue
+      if (!underWip([next], columns, working).length) continue
       const card = kanban.getCard(next.cardId)
       const task = this.runner.enqueueKind({
         kind: KANBAN_COMMAND_RUN_KIND,
@@ -925,6 +931,7 @@ export class KanbanCardRuns {
         },
       })
       kanban.setRunTask(next.id, task.id)
+      active.push({ ...next, taskId: task.id })
     }
   }
 
@@ -1420,9 +1427,11 @@ export class KanbanCardRuns {
     if (!run || run.status !== "running" || run.taskId !== task.id)
       return { stopped: true }
     const columnId = run.columnId!
+    this.executingCommands.set(run.id, run)
     try {
       return await this.runCommandFor(run.id, run.cardId, columnId, signal)
     } finally {
+      this.executingCommands.delete(run.id)
       this.commandOverrides.delete(run.id)
       const card = kanban.getCard(run.cardId)
       if (card) this.startNextCommands(card.boardId)
