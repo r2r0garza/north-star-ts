@@ -140,6 +140,31 @@ function parallelCommands(board: KanbanBoard): boolean {
   )
 }
 
+function orderSequentialCards(
+  cards: KanbanCard[],
+  board: KanbanBoard,
+  column: KanbanColumn
+): KanbanCard[] {
+  const shared = cards.every(
+    (card) =>
+      !(card.ownWorktree ?? board.worktrees) ||
+      workspaceLayout(board.workspace).layout === "none"
+  )
+  if (
+    column.wipLimit !== 1 &&
+    !(shared && (column.owner === "agent" || !parallelCommands(board)))
+  )
+    return cards
+  // Keep nonnumeric IDs in place; only order the numbered intake candidates.
+  const numbered = cards
+    .filter((card) => /^\d+$/.test(card.item.id))
+    .sort((a, b) => a.item.id.localeCompare(b.item.id, "en", { numeric: true }))
+  let index = 0
+  return cards.map((card) =>
+    /^\d+$/.test(card.item.id) ? numbered[index++] : card
+  )
+}
+
 // The commit a repo's card worktree starts from: `base` (preferring origin's
 // copy, fetched), or origin's default branch, or the repo's HEAD offline.
 async function resolveBase(root: string, base?: string): Promise<string> {
@@ -382,26 +407,42 @@ export class KanbanCardRuns {
     const board = kanban.getBoard(boardId)
     const first = kanban.listColumns(boardId)[0]
     if (!board || !first) return
-    for (const card of kanban.listCards(boardId))
-      if (
-        card.columnId === null &&
-        card.status === "active" &&
-        card.runState !== "running" &&
-        !card.promoteHeld &&
-        matchesPromoteGate(card.item, board.autoPromote)
+    const candidates = kanban
+      .listCards(boardId)
+      .filter(
+        (card) =>
+          card.columnId === null &&
+          card.status === "active" &&
+          card.runState !== "running" &&
+          !card.promoteHeld &&
+          matchesPromoteGate(card.item, board.autoPromote)
       )
-        await this.enter(card.id, first.id)
+    for (const card of orderSequentialCards(candidates, board, first))
+      await this.enter(card.id, first.id)
     // Cards the board moved into a gated column start once their item matches
     // (or the gate was cleared).
     const columns = kanban.listColumns(boardId)
-    for (const card of kanban.listCards(boardId)) {
+    const gated = kanban.listCards(boardId).filter((card) => {
       const gate = columns.find((c) => c.id === card.columnId)?.entryGate
-      if (
+      return (
         card.runState === "gated" &&
         gate &&
         (!promoteOn(gate) || matchesPromoteGate(card.item, gate))
       )
-        await this.proceed(card.id, { kind: "enter", columnId: card.columnId })
+    })
+    const ordered = new Map(
+      columns.map((column) => [
+        column.id,
+        orderSequentialCards(
+          gated.filter((card) => card.columnId === column.id),
+          board,
+          column
+        ),
+      ])
+    )
+    for (const card of gated) {
+      const next = ordered.get(card.columnId!)!.shift()!
+      await this.proceed(next.id, { kind: "enter", columnId: next.columnId })
     }
   }
 
