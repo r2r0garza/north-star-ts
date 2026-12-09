@@ -1,0 +1,93 @@
+{
+  "issue": 74,
+  "url": "https://github.com/r2r0garza/north-star-ts/issues/74",
+  "title": "Boards: run command cards in separate worktrees in parallel",
+  "risk": "medium",
+  "readiness": "ready_with_assumptions",
+  "hasRequiredInformation": true,
+  "summary": "The issue is implementation-ready: it specifies the reproduction, confirmed concurrency policy, observable acceptance criteria, exclusions, and verification procedure. Risk is medium because the change is localized to existing Board command scheduling and guidance, but incorrect isolation classification, slot accounting, or cancellation can cause shared-checkout writes to overlap or queued commands to stall. This intake changes no application behavior.",
+  "readinessEvidence": [
+    "The reproduction identifies Worktrees on, blank column WIP, three independent command cards, and a confirmed-working shared-checkout parallel path.",
+    "Confirmed decisions specify automatic worktree concurrency, a four-command board cap, numeric column restrictions, shared-checkout serialization under Worktrees, and unchanged Worktrees-off behavior.",
+    "Acceptance criteria cover real process overlap, per-card working directories and output, cross-column capacity, queued-run refill, independent stop behavior, and shared-checkout regressions.",
+    "The scheduler and an explicit test expecting worktree command serialization are present at the locations described by the issue. Existing execution, output, and cancellation paths can be retained without a new backend or persistence setting."
+  ],
+  "risks": [
+    {
+      "area": "Per-card isolation and shared-checkout safety",
+      "severity": "medium",
+      "evidence": [
+        "src/main/kanban/card-runs.ts:138-143 enables parallel commands using board settings and workspace layout, not per-card isolation.",
+        "src/main/kanban/card-runs.ts:1038-1049 resolves actual placement using layout and card.ownWorktree ?? board.worktrees.",
+        "src/main/kanban/card-runs.ts:1478-1481 acquires a workspace lock for nonisolated commands unless the existing explicit parallel mode applies."
+      ],
+      "impact": "Simply allowing parallelCommands for all worktree boards could also bypass the workspace lock for cards explicitly using the shared checkout, permitting conflicting writes. Non-Git workspaces cannot be assumed isolated merely because Worktrees is enabled.",
+      "mitigation": "Separate isolated-run eligibility from the existing shared-checkout parallel opt-in. Match scheduling classification to effective placement, preserve shared workspace locks, and test mixed isolated/shared cards including a previously saved parallel switch set to true."
+    },
+    {
+      "area": "Board capacity, column WIP, and automatic refill",
+      "severity": "medium",
+      "evidence": [
+        "src/main/kanban/card-runs.ts:113-135 applies column WIP and counts assigned agent and command runs.",
+        "src/main/kanban/card-runs.ts:889-928 currently chooses between a four-command board budget and one-command-per-column dispatch.",
+        "src/shared/kanban.ts:400 defines MAX_PARALLEL_COMMANDS as 4.",
+        "src/main/kanban/card-runs.ts:933-947 refills after dropping a run; lines 1414-1429 refill after command execution."
+      ],
+      "impact": "A partial scheduler change can exceed the board cap across columns, count capacity inconsistently for mixed cards, or leave eligible commands queued after success, failure, or stop. Assigned tasks are not necessarily running processes.",
+      "mitigation": "Apply the board budget and numeric WIP together for worktree-enabled boards, account for active slot reservations consistently, skip ineligible shared runs without starving isolated ones, and cover refill on completion, failure, and stop. Leave agent concurrency and Worktrees-off semantics unchanged."
+    },
+    {
+      "area": "Concurrent lifecycle, output, and verification accuracy",
+      "severity": "medium",
+      "evidence": [
+        "src/main/kanban/card-runs.test.ts:921-950 tests the existing board cap by counting enqueued tasks and explicitly expects parallel commands to be ignored with Worktrees enabled.",
+        "src/main/index.ts:1563-1568 registers command execution in the work task lane, so dispatch alone does not demonstrate process overlap.",
+        "src/main/kanban/card-runs.ts:1489-1506 associates cwd, output callbacks, and abort signal with each command run.",
+        "src/main/kanban/command-output.ts:9-42 stores output and live status by runId, including cwd and a distinct running transition."
+      ],
+      "impact": "Enqueue-only tests could pass while execution remains serialized by another layer. Stop or cleanup races could affect capacity before termination, while output regressions could confuse which command actually ran.",
+      "mitigation": "Replace the obsolete expectation with concurrently held execution tests that observe actual starts before any completion, distinct cwd/output, independent abort signals, and queued refill. Verify process termination and slot release ordering on stop, and perform the issue's live Git-backed board check. Reuse existing execution and bounded output paths."
+    },
+    {
+      "area": "Settings guidance and compatibility",
+      "severity": "low",
+      "evidence": [
+        "src/renderer/src/components/kanban-settings-sheet.tsx:1147-1148 says worktree cards work in parallel.",
+        "src/renderer/src/components/kanban-settings-sheet.tsx:1249-1273 shows the shared parallel switch when worktrees are off or unavailable.",
+        "src/renderer/src/components/kanban-settings-sheet.tsx:1670-1696 uses a No limit WIP placeholder and only mentions the agent board cap."
+      ],
+      "impact": "Unchanged guidance would still imply blank WIP removes all concurrency limits or that shared-checkout parallelism follows automatically from worktree settings.",
+      "mitigation": "Clarify that blank WIP removes only the additional column restriction, explain the four-command board cap and shared-checkout exception, and retain the existing Worktrees-off switch behavior. Update settings tests without adding a new setting."
+    }
+  ],
+  "assumptions": [
+    "On a Git-backed board with Worktrees enabled, the four-command budget includes all command slot reservations across columns, including cards overriding to the shared checkout; it is not an additional four slots per column or per isolation category.",
+    "A shared-checkout card may overlap an isolated card, but shared-checkout cards on a worktree-enabled board remain serialized with each other through the existing workspace lock, including across columns.",
+    "Automatic worktree concurrency applies only when the effective card placement is isolated. Worktrees unavailable in a non-Git workspace retain the existing explicit shared parallel opt-in behavior; this issue does not create worktrees or change layout semantics.",
+    "Existing command ordering, outcomes, approval rules, per-card placement reuse, and agent concurrency remain unchanged. Strict new fairness guarantees and new settings are not required.",
+    "The POSIX sleep example is illustrative. Verification should use a sleep syntax supported by the selected shell, such as sleep 15, while preserving the same overlap and output assertions."
+  ],
+  "implementationSurfaces": [
+    "src/main/kanban/card-runs.ts: command eligibility, board and column capacity, shared workspace locking, and refill lifecycle",
+    "src/main/kanban/card-runs.test.ts: replace obsolete worktree expectation and add real concurrent execution, mixed-placement, WIP, and stop/failure coverage",
+    "src/renderer/src/components/kanban-settings-sheet.tsx and kanban-settings-sheet.test.tsx: concurrency and blank WIP guidance",
+    "src/shared/kanban.ts: reuse existing MAX_PARALLEL_COMMANDS; no new persistence contract expected",
+    "src/main/index.ts and src/main/tasks/runner.ts: verify execution is not serialized after dispatch; update stale registration commentary if touched",
+    "src/main/kanban/command-output.ts and existing output tests: regression surfaces only; retain per-run output and status contracts"
+  ],
+  "verificationRequiredForImplementation": [
+    "With Worktrees on and the parallel switch false, observe three real command starts in distinct existing worktrees before releasing any run; verify each run has its own cwd, output, and successful completion.",
+    "With five eligible cards in one column and split across columns, observe at most four active commands; verify the fifth remains Queued and starts after completion, failure, or stop releases capacity.",
+    "With column WIP 2, observe two active commands and one queued there while another column can use remaining board capacity.",
+    "Verify stopping one active command aborts only that command, terminates it before unsafe replacement overlap, and does not alter other cards' output or completion.",
+    "Test mixed isolated and shared-checkout cards on a worktree-enabled board, including saved parallelCommands true, and verify shared-checkout commands never overlap each other across columns.",
+    "Regress Worktrees-off commands with the parallel switch both off and on, per-card overrides, and unavailable worktrees without implicitly enabling shared writes.",
+    "Run focused Board scheduler/output/settings and relevant task-runner tests plus typecheck. Perform the issue's live Git-backed board checks using actual process status or start/exit timestamps, not enqueue counts or total elapsed time."
+  ],
+  "intakeVerification": [
+    "Compared the supplied issue description with scheduler eligibility, WIP accounting, placement overrides, workspace locking, command execution/refill, output storage, task registration, existing tests, and settings guidance.",
+    "Followed the existing issue-66 assessment structure and inspected package.json test and typecheck scripts.",
+    "No application code changed and no runtime tests, builds, or live board scenarios were run; implementation acceptance remains to be verified after the proposed change."
+  ],
+  "blockers": []
+}

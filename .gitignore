@@ -63,3 +63,5 @@ hermes-agent/
 kb/
 .north-star/skills/memory-*
 .north-star/.tmp/
+.release-notes/
+test.sh

@@ -1608,6 +1608,144 @@ describe.skipIf(!sqliteLoads)("KanbanCardRuns", () => {
     expect(all.filter((c) => cards.queued(c.id))).toHaveLength(1)
   })
 
+  describe("numeric sequential intake order", () => {
+    const ascending = Array.from({ length: 13 }, (_, i) => String(i + 1))
+
+    it.each([
+      {
+        ids: [...ascending].sort(),
+        expected: ascending,
+        owner: "agent" as const,
+      },
+      {
+        ids: ["13", "2", "10"],
+        expected: ["2", "10", "13"],
+        owner: "agent" as const,
+      },
+      {
+        ids: [...ascending].sort(),
+        expected: ascending,
+        owner: "user" as const,
+      },
+      {
+        ids: ["13", "2", "10"],
+        expected: ["2", "10", "13"],
+        owner: "user" as const,
+      },
+    ])(
+      "starts $owner items $ids numerically, one at a time",
+      async ({ ids, expected, owner }) => {
+        const { board: b, card: seed } = customBoard([
+          {
+            name: "Run",
+            owner,
+            instructions: "build",
+            command: "echo {{id}}",
+            wipLimit: owner === "agent" ? 1 : null,
+          },
+        ])
+        kanban.deleteCard(seed.id)
+        kanban.setRunSettings(b.id, {
+          worktrees: false,
+          parallelCommands: false,
+        })
+        kanban.setAutoPromote(b.id, { states: ["open"], tags: [] })
+        kanban.applySync(
+          b.id,
+          ids.map((id) => ({ ...item(id), title: "Not the sort key" }))
+        )
+        const displayed = kanban.listCards(b.id).map((card) => card.id)
+        await cards.autoPromote(b.id)
+
+        const starts: string[] = []
+        for (const [index, id] of expected.entries()) {
+          expect(enqueued).toHaveLength(index + 1)
+          const task = enqueued[index]
+          expect(kanban.getCard(task.input.cardId as string)!.item.id).toBe(id)
+          let release!: () => void
+          const held = new Promise<void>((resolve) => (release = resolve))
+          const observe = async () => {
+            starts.push(id)
+            await held
+          }
+          onTurn = observe
+          const command = vi
+            .spyOn(upstream, "runCommand")
+            .mockImplementation(async () => {
+              await observe()
+              return { exitCode: 0, timedOut: false, output: "ok" }
+            })
+          const running = owner === "agent" ? exec(task) : execCommand(task)
+          await vi.waitFor(() => expect(starts).toHaveLength(index + 1))
+          expect(enqueued).toHaveLength(index + 1)
+          release()
+          await running
+          command.mockRestore()
+        }
+        expect(starts).toEqual(expected)
+        expect(enqueued).toHaveLength(expected.length)
+        expect(kanban.listCards(b.id).map((card) => card.id)).toEqual(displayed)
+      }
+    )
+
+    it("keeps parallel intake in its existing order", async () => {
+      const { board: b, card: seed } = customBoard([
+        { name: "Run", owner: "user", command: "echo {{id}}" },
+      ])
+      kanban.deleteCard(seed.id)
+      kanban.setRunSettings(b.id, { worktrees: false, parallelCommands: true })
+      kanban.setAutoPromote(b.id, { states: ["open"], tags: [] })
+      kanban.applySync(
+        b.id,
+        ["13", "2", "10"].map((id) => item(id))
+      )
+      const existingOrder = kanban.listCards(b.id).map((card) => card.item.id)
+      await cards.autoPromote(b.id)
+      expect(
+        enqueued.map(
+          (task) => kanban.getCard(task.input.cardId as string)!.item.id
+        )
+      ).toEqual(existingOrder)
+    })
+
+    it("orders newly eligible gated cards without moving nonnumeric IDs", async () => {
+      const {
+        board: b,
+        card: seed,
+        cols,
+      } = customBoard([
+        {
+          name: "Run",
+          instructions: "build",
+          wipLimit: 1,
+          entryGate: { states: ["open"], tags: [] },
+        },
+      ])
+      kanban.deleteCard(seed.id)
+      kanban.setRunSettings(b.id, { worktrees: false, parallelCommands: false })
+      kanban.applySync(
+        b.id,
+        ["13", "ABC", "2", "10"].map((id) => item(id))
+      )
+      for (const card of kanban.listCards(b.id))
+        kanban.updateCard(card.id, { columnId: cols[0].id, runState: "gated" })
+      const original = kanban.listCards(b.id).map((card) => card.item.id)
+      const numbers = ["2", "10", "13"]
+      const expected = original.map((id) =>
+        id === "ABC" ? id : numbers.shift()!
+      )
+      await cards.autoPromote(b.id)
+      for (const [index, id] of expected.entries()) {
+        expect(enqueued).toHaveLength(index + 1)
+        expect(
+          kanban.getCard(enqueued[index].input.cardId as string)!.item.id
+        ).toBe(id)
+        await exec(enqueued[index])
+      }
+      expect(enqueued).toHaveLength(4)
+    })
+  })
+
   it("auto-promotes Inbox cards matching the gate, never ones a person held", async () => {
     const {
       board: b,
